@@ -289,7 +289,7 @@ mod tests {
             (Started(RestartReason::Other), "started by other"),
             (DriverCheck { answers: true }, "driver answers"),
             (DriverCheck { answers: false }, "driver not answering"),
-            (HubSettled(hub), "hub settled 1420mV raw=1762 (main)"),
+            (HubSettled(hub), "hub settled 1420mV raw=1762 (external)"),
             (MoveStarted(Direction::Feed), "move feed"),
             (MoveStarted(Direction::Retract), "move retract"),
             (

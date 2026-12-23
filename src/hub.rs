@@ -21,8 +21,8 @@ impl HubState {
         match millivolts {
             2701.. => HubState::Disconnected,
             1900..=2700 => HubState::Empty,
-            1400..=1899 => HubState::Main,
-            1300..=1399 => HubState::External,
+            1481..=1899 => HubState::Main,
+            1300..=1480 => HubState::External,
             ..=1299 => HubState::Both,
         }
     }
@@ -71,8 +71,8 @@ mod tests {
             (2700, Empty),
             (1900, Empty),
             (1899, Main),
-            (1400, Main),
-            (1399, External),
+            (1481, Main),
+            (1480, External),
             (1300, External),
             (1299, Both),
             (0, Both),

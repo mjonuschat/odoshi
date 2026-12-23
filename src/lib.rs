@@ -5,6 +5,7 @@
 pub mod hub;
 pub mod input;
 pub mod report;
+pub mod tmc2209;
 pub mod watcher;
 
 /// First line sent after start-up.

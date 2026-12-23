@@ -5,6 +5,7 @@
 pub mod hub;
 pub mod input;
 pub mod report;
+pub mod watcher;
 
 /// First line sent after start-up.
 pub const START_LINE: &str = concat!(

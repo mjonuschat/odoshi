@@ -1,23 +1,24 @@
 #![no_std]
 #![no_main]
-//! Watch-only firmware for the Panda Bamboo Feeder: reports every sensor and button over UART0 and
-//! keeps the motor disabled.
+//! Firmware for the Panda Bamboo Feeder: reports every sensor and button over UART0, stores the
+//! same lines in flash and keeps the motor disabled.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+mod output;
+mod storage;
 
 use embassy_executor::Spawner;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Instant, Ticker};
 use esp_backtrace as _;
-use esp_hal::Async;
 use esp_hal::analog::adc::{Adc, AdcConfig, Attenuation};
 use esp_hal::gpio::{Input, InputConfig, Level as PinLevel, Output, OutputConfig, Pull};
+use esp_hal::peripherals::GPIO;
+use esp_hal::ram;
+use esp_hal::rtc_cntl::SocResetReason;
+use esp_hal::system::reset_reason;
 use esp_hal::timer::timg::TimerGroup;
 use esp_hal::uart::{Config as UartConfig, UartTx};
-use odoshi::START_LINE;
 use odoshi::input::{Input as FeederInput, Level};
-use odoshi::report::{Event, format_dropped, format_line};
+use odoshi::report::{Event, EventKind, RestartReason};
 use odoshi::watcher::Watcher;
 
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -26,10 +27,55 @@ const SAMPLE_PERIOD: Duration = Duration::from_millis(1);
 
 const TICKS_PER_HUB_SAMPLE: u8 = 10;
 
-static EVENTS: Channel<CriticalSectionRawMutex, Event, 64> = Channel::new();
+const MOTOR_ENABLE_PIN: u32 = 20;
 
-/// Events lost to a full queue since the last `dropped` line.
-static DROPPED: AtomicU32 = AtomicU32::new(0);
+/// What [`PANIC_MARKER`] holds after a panic. An unlikely value, because the memory can start out
+/// with random content.
+const PANICKED: u32 = 0x9A1C_5EED;
+
+/// Tells the next start that this one ended in a panic.
+#[ram(unstable(rtc_fast, persistent))]
+static mut PANIC_MARKER: u32 = 0;
+
+/// Runs first in a panic, before the report is printed.
+#[unsafe(no_mangle)]
+fn custom_pre_backtrace() {
+    GPIO::regs()
+        .out_w1ts()
+        // SAFETY: every bit pattern is valid here, and zeros leave their pins alone.
+        .write(|w| unsafe { w.bits(1 << MOTOR_ENABLE_PIN) });
+    // SAFETY: only one core runs, and the only other access is in `take_restart_reason`, which
+    // never resumes after a panic.
+    unsafe { (&raw mut PANIC_MARKER).write_volatile(PANICKED) };
+}
+
+/// Why this start happened. Clears the panic marker, so it is called only once.
+fn take_restart_reason() -> RestartReason {
+    // SAFETY: only one core runs, and the only other access is in the panic hook, which never
+    // returns here.
+    let marker = unsafe {
+        let marker = (&raw const PANIC_MARKER).read_volatile();
+        (&raw mut PANIC_MARKER).write_volatile(0);
+        marker
+    };
+    if marker == PANICKED {
+        return RestartReason::Panic;
+    }
+    match reset_reason() {
+        Some(SocResetReason::ChipPowerOn) => RestartReason::PowerOn,
+        Some(
+            SocResetReason::CoreMwdt0
+            | SocResetReason::CoreMwdt1
+            | SocResetReason::CpuMwdt0
+            | SocResetReason::CpuMwdt1
+            | SocResetReason::CoreRtcWdt
+            | SocResetReason::CpuRtcWdt
+            | SocResetReason::SysRtcWdt
+            | SocResetReason::SysSuperWdt,
+        ) => RestartReason::Watchdog,
+        _ => RestartReason::Other,
+    }
+}
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
@@ -43,6 +89,12 @@ async fn main(spawner: Spawner) -> ! {
     let _buzzer = Output::new(peripherals.GPIO1, PinLevel::Low, OutputConfig::default());
 
     esp_rtos::start(TimerGroup::new(peripherals.TIMG0).timer0);
+
+    output::emit(Event {
+        at_ms: Instant::now().as_millis(),
+        kind: EventKind::Started(take_restart_reason()),
+    });
+    storage::open(peripherals.FLASH).await;
 
     let pull_up = InputConfig::default().with_pull(Pull::Up);
     // In the order of `FeederInput::ALL`.
@@ -68,7 +120,9 @@ async fn main(spawner: Spawner) -> ! {
     .expect("115200 baud is a valid UART setting")
     .with_tx(peripherals.GPIO43)
     .into_async();
-    spawner.spawn(serial_task(uart).expect("the serial task is spawned only once"));
+    spawner.spawn(output::serial_task(uart).expect("the serial task is spawned only once"));
+    spawner.spawn(storage::store_task().expect("the store task is spawned only once"));
+    output::REPLAY.signal(true);
 
     let mut watcher = Watcher::new(read_levels(&inputs));
     let mut resync_due = false;
@@ -87,17 +141,16 @@ async fn main(spawner: Spawner) -> ! {
         });
 
         for event in watcher.tick(now_ms, levels, hub_raw) {
-            if EVENTS.try_send(event).is_err() {
-                DROPPED.fetch_add(1, Ordering::Relaxed);
+            if !output::emit(event) {
                 resync_due = true;
             }
         }
 
         // `resync` counts its snapshot as printed, so it is called only when there is room for it.
         if resync_due
-            && EVENTS.free_capacity() >= 1
+            && output::has_room()
             && let Some(snapshot) = watcher.resync(now_ms)
-            && EVENTS.try_send(snapshot).is_ok()
+            && output::emit(snapshot)
         {
             resync_due = false;
         }
@@ -108,29 +161,4 @@ fn read_levels(inputs: &[Input<'_>; FeederInput::COUNT]) -> [Level; FeederInput:
     inputs
         .each_ref()
         .map(|input| Level::from_is_high(input.is_high()))
-}
-
-#[embassy_executor::task]
-async fn serial_task(mut uart: UartTx<'static, Async>) {
-    write_all(&mut uart, START_LINE).await;
-    loop {
-        let event = EVENTS.receive().await;
-        let dropped = DROPPED.swap(0, Ordering::Relaxed);
-        if dropped > 0 {
-            write_all(&mut uart, &format_dropped(dropped)).await;
-        }
-        write_all(&mut uart, &format_line(&event)).await;
-    }
-}
-
-/// Sends all of `text`, which can take several writes because one may accept only a part.
-async fn write_all(uart: &mut UartTx<'static, Async>, text: &str) {
-    let mut rest = text.as_bytes();
-    while !rest.is_empty() {
-        let sent = uart
-            .write_async(rest)
-            .await
-            .expect("UART writes do not fail");
-        rest = &rest[sent..];
-    }
 }

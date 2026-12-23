@@ -1197,6 +1197,7 @@ name = "odoshi"
 version = "0.2.0"
 dependencies = [
  "embassy-executor",
+ "embassy-futures",
  "embassy-sync 0.8.0",
  "embassy-time",
  "esp-backtrace",

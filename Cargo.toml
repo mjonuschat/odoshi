@@ -10,7 +10,7 @@ firmware = []
 
 [[bin]]
 name = "odoshi"
-path = "src/main.rs"
+path = "src/bin/odoshi/main.rs"
 required-features = ["firmware"]
 test = false
 
@@ -19,9 +19,10 @@ heapless = "0.9.4"
 
 [target.'cfg(target_arch = "xtensa")'.dependencies]
 embassy-executor = "0.10"
+embassy-futures = "0.1"
 embassy-sync = "0.8"
 embassy-time = "0.5"
-esp-backtrace = { version = "0.21", features = ["esp32s3", "panic-handler", "println"] }
+esp-backtrace = { version = "0.21", features = ["esp32s3", "custom-pre-backtrace", "panic-handler", "println"] }
 esp-bootloader-esp-idf = { version = "0.7", features = ["esp32s3"] }
 esp-hal = { version = "~1.3.0", features = ["esp32s3", "unstable"] }
 esp-println = { version = "0.19", default-features = false, features = ["esp32s3", "uart", "critical-section"] }
@@ -38,3 +39,8 @@ codegen-units = 1
 debug = 2
 lto = "fat"
 opt-level = "s"
+
+# The flash driver runs with the caches off, so it must not call code in flash. esp-hal guarantees
+# that only at level 2 or 3; below, the chip can lock up at run time.
+[profile.release.package.esp-hal]
+opt-level = 3

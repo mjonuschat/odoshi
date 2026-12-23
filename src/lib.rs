@@ -2,4 +2,13 @@
 //! Firmware logic for the Panda Bamboo Feeder, kept free of hardware access so it is tested on the
 //! host.
 
+pub mod hub;
 pub mod input;
+pub mod report;
+
+/// First line sent after start-up.
+pub const START_LINE: &str = concat!(
+    "odoshi ",
+    env!("CARGO_PKG_VERSION"),
+    " watch-only, motor disabled\r\n"
+);

@@ -7,10 +7,8 @@ license = "MIT OR Apache-2.0"
 
 [features]
 firmware = []
-# Test builds that hang on purpose 500 ms after the motor was turned on.
-hang-all = []
-hang-motor = []
-hang-sampling = []
+# Test build that hangs on purpose during the first three moves, see src/bin/odoshi/hang.rs.
+hang-test = []
 
 [[bin]]
 name = "odoshi"

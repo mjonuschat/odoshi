@@ -4,6 +4,8 @@
 //! same lines in flash and moves filament while a button is held.
 
 mod driver;
+#[cfg(feature = "hang-test")]
+mod hang;
 mod motor;
 mod output;
 mod storage;
@@ -105,6 +107,8 @@ async fn main(spawner: Spawner) -> ! {
         kind: EventKind::Started(take_restart_reason()),
     });
     storage::open(peripherals.FLASH).await;
+    #[cfg(feature = "hang-test")]
+    hang::choose();
 
     let pull_up = InputConfig::default().with_pull(Pull::Up);
     // In the order of `FeederInput::ALL`.
@@ -159,8 +163,8 @@ async fn main(spawner: Spawner) -> ! {
     let mut watcher = Watcher::new(read_levels(&inputs));
     let mut settled = watcher.levels();
     let mut changed_us = 0;
-    #[cfg(feature = "hang-sampling")]
-    let mut motor_on_since = None;
+    #[cfg(feature = "hang-test")]
+    let mut sampling_hang = hang::SamplingHang::new();
 
     let mut watchdog = TimerGroup::new(peripherals.TIMG1).wdt;
     watchdog.set_timeout(MwdtStage::Stage0, WATCHDOG_TIMEOUT);
@@ -204,12 +208,8 @@ async fn main(spawner: Spawner) -> ! {
             watchdog.feed();
         }
 
-        #[cfg(feature = "hang-sampling")]
-        if !motor_on {
-            motor_on_since = None;
-        } else if now - *motor_on_since.get_or_insert(now) >= motor::HANG_AFTER {
-            core::future::pending::<()>().await;
-        }
+        #[cfg(feature = "hang-test")]
+        sampling_hang.check(motor_on, now).await;
 
         for event in events {
             if !output::emit(event) {

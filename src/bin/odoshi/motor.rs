@@ -42,14 +42,6 @@ pub static MOTOR_ON: AtomicBool = AtomicBool::new(false);
 /// When a powered move last made progress, in milliseconds since start, wrapping around.
 pub static PROGRESS_MS: AtomicU32 = AtomicU32::new(0);
 
-/// How long the motor is on before a hang build hangs.
-#[cfg(any(
-    feature = "hang-all",
-    feature = "hang-motor",
-    feature = "hang-sampling"
-))]
-pub const HANG_AFTER: Duration = Duration::from_millis(500);
-
 /// Time between two looks at the inputs.
 const CHECK_PERIOD: Duration = Duration::from_millis(1);
 
@@ -187,8 +179,8 @@ impl Motor<'_> {
             let mut power = MotorPower::on(&mut self.enable);
 
             let running = select3(stop_watch(direction, Phase::Powered), supervising, stepping);
-            #[cfg(any(feature = "hang-all", feature = "hang-motor"))]
-            let running = hang_during(running);
+            #[cfg(feature = "hang-test")]
+            let running = crate::hang::during(running);
             let ended = running.await;
             let off_us = power.off();
 
@@ -326,17 +318,4 @@ fn emit_now(kind: EventKind) {
         at_ms: Instant::now().as_millis(),
         kind,
     });
-}
-
-/// Runs `running`, but hangs once the motor has been on for [`HANG_AFTER`].
-#[cfg(any(feature = "hang-all", feature = "hang-motor"))]
-async fn hang_during<T>(running: impl Future<Output = T>) -> T {
-    match select(Timer::after(HANG_AFTER), running).await {
-        #[cfg(feature = "hang-all")]
-        #[expect(clippy::empty_loop, reason = "blocking every task is the purpose")]
-        Either::First(()) => loop {},
-        #[cfg(not(feature = "hang-all"))]
-        Either::First(()) => core::future::pending().await,
-        Either::Second(ended) => ended,
-    }
 }

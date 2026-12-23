@@ -10,14 +10,20 @@ const HUB_SAMPLES: u8 = 10;
 /// Change since the last printed hub reading that is reported even within one state.
 const HUB_STEP_MV: u16 = 25;
 
-/// The events of one tick: at most one change per input, one hub line and one snapshot.
-pub type Events = heapless::Vec<Event, { Input::COUNT + 2 }>;
+/// Time after the last hub line until the settled reading is reported.
+const HUB_SETTLE_MS: u64 = 1000;
+
+/// The events of one tick: at most one change per input, one hub line, one settled hub reading and
+/// one snapshot.
+pub type Events = heapless::Vec<Event, { Input::COUNT + 3 }>;
 
 /// The hub averages that reporting depends on.
 #[derive(Debug, Clone, Copy)]
 struct HubHistory {
     latest: HubReading,
     printed: HubReading,
+    /// When the settled reading is due, if a hub line still awaits one.
+    settle_at_ms: Option<u64>,
 }
 
 /// Debounces the inputs, averages the hub line and decides what to report.
@@ -71,6 +77,7 @@ impl Watcher {
                 self.hub = Some(HubHistory {
                     latest,
                     printed: latest,
+                    settle_at_ms: None,
                 });
                 push(&mut events, now_ms, self.snapshot(latest));
             }
@@ -83,8 +90,15 @@ impl Watcher {
                 || latest.millivolts().abs_diff(hub.printed.millivolts()) >= HUB_STEP_MV
             {
                 hub.printed = latest;
+                hub.settle_at_ms = Some(now_ms + HUB_SETTLE_MS);
                 push(&mut events, now_ms, EventKind::Hub(latest));
             }
+        }
+        // After the hub line, which moves the deadline when both fall in one tick.
+        if hub.settle_at_ms.is_some_and(|due| now_ms >= due) {
+            hub.settle_at_ms = None;
+            hub.printed = hub.latest;
+            push(&mut events, now_ms, EventKind::HubSettled(hub.latest));
         }
         // Pressing Load or Retract is how the user asks for a reading of every input.
         if button_pressed && let Some(snapshot) = self.resync(now_ms) {
@@ -341,5 +355,89 @@ mod tests {
         };
         assert_eq!(w.resync(301), Some(Event { at_ms: 301, kind }));
         assert_eq!(run(&mut w, 301, 401, IDLE, 2081), []); // 12 mV above the snapshot
+    }
+
+    #[test]
+    fn settled_hub_value_follows_one_second_after_the_last_hub_line() {
+        let mut w = started(2866);
+        let changed = run(&mut w, 101, 201, IDLE, 1780); // 1434 mV
+        let hub = |raw| EventKind::Hub(HubReading { raw });
+        assert_eq!(
+            changed,
+            [Event {
+                at_ms: 200,
+                kind: hub(1780)
+            }]
+        );
+        assert_eq!(run(&mut w, 201, 1200, IDLE, 1762), []); // 14 mV lower, no hub line
+        let kind = EventKind::HubSettled(HubReading { raw: 1762 });
+        assert_eq!(
+            run(&mut w, 1200, 3000, IDLE, 1762),
+            [Event { at_ms: 1200, kind }]
+        );
+    }
+
+    #[test]
+    fn another_hub_line_restarts_the_settling_time() {
+        let mut w = started(2866);
+        run(&mut w, 101, 201, IDLE, 1762);
+        let events = run(&mut w, 201, 2000, IDLE, 1913); // hub line at 300
+        let kinds: Vec<_> = events.iter().map(|e| (e.at_ms, e.kind)).collect();
+        let r = HubReading { raw: 1913 };
+        assert_eq!(
+            kinds,
+            [(300, EventKind::Hub(r)), (1300, EventKind::HubSettled(r))]
+        );
+    }
+
+    #[test]
+    fn later_hub_changes_are_measured_from_the_settled_reading() {
+        let mut w = started(2866);
+        assert_eq!(run(&mut w, 101, 201, IDLE, 1780).len(), 1); // 1434 mV
+        let kind = EventKind::HubSettled(HubReading { raw: 1762 }); // 1420 mV
+        assert_eq!(
+            run(&mut w, 201, 1201, IDLE, 1762),
+            [Event { at_ms: 1200, kind }]
+        );
+        assert_eq!(run(&mut w, 1201, 3000, IDLE, 1748), []); // 1409 mV
+    }
+
+    #[test]
+    fn settled_reading_comes_between_a_button_press_and_its_snapshot() {
+        let mut w = started(2866);
+        assert_eq!(run(&mut w, 101, 201, IDLE, 1762).len(), 1);
+        assert_eq!(run(&mut w, 201, 1170, IDLE, 1762), []);
+        let levels = with(&[(Input::Load, Level::Low)]);
+        let hub = HubReading { raw: 1762 };
+        assert_eq!(
+            run(&mut w, 1170, 1201, levels, 1762),
+            [
+                EventKind::Changed(Input::Load, Level::Low),
+                EventKind::HubSettled(hub),
+                EventKind::Snapshot { levels, hub },
+            ]
+            .map(|kind| Event { at_ms: 1200, kind })
+        );
+    }
+
+    #[test]
+    fn hub_line_replaces_a_settled_reading_due_in_the_same_tick() {
+        let mut w = started(2866);
+        assert_eq!(run(&mut w, 101, 201, IDLE, 1762).len(), 1);
+        assert_eq!(run(&mut w, 201, 1101, IDLE, 1762), []);
+        let hub = HubReading { raw: 1913 };
+        assert_eq!(
+            run(&mut w, 1101, 3000, IDLE, 1913),
+            [
+                Event {
+                    at_ms: 1200,
+                    kind: EventKind::Hub(hub)
+                },
+                Event {
+                    at_ms: 2200,
+                    kind: EventKind::HubSettled(hub)
+                },
+            ]
+        );
     }
 }

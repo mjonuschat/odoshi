@@ -4,6 +4,7 @@ use core::fmt::{self, Display, Formatter, Write};
 
 use crate::hub::HubReading;
 use crate::input::{Input, Level};
+use crate::motion::{Direction, MoveError, StopReason, tenths_of_mm};
 
 /// Bytes a serial line can hold, enough for the longest snapshot.
 pub const LINE_CAPACITY: usize = 256;
@@ -34,6 +35,46 @@ pub enum EventKind {
         /// The hub reading.
         hub: HubReading,
     },
+    /// The firmware started.
+    Started(RestartReason),
+    /// The motor driver was asked whether it answers.
+    DriverCheck {
+        /// Whether it replied.
+        answers: bool,
+    },
+    /// The hub reading after it has had time to settle.
+    HubSettled(HubReading),
+    /// A move began.
+    MoveStarted(Direction),
+    /// A move was stopped.
+    MoveStopped {
+        /// Steps taken.
+        steps: u32,
+        /// Why it stopped.
+        reason: StopReason,
+        /// Time it took to switch the motor off, when a stop had to be timed.
+        off_after_us: Option<u32>,
+    },
+    /// A move failed.
+    MoveFailed {
+        /// Steps taken.
+        steps: u32,
+        /// What went wrong.
+        error: MoveError,
+    },
+}
+
+/// Why the firmware started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestartReason {
+    /// Power was applied.
+    PowerOn,
+    /// A watchdog reset the chip.
+    Watchdog,
+    /// The firmware panicked.
+    Panic,
+    /// Any other reset.
+    Other,
 }
 
 impl Display for Event {
@@ -70,7 +111,82 @@ impl Display for Event {
                     hub.state().name()
                 )
             }
+            EventKind::Started(reason) => {
+                write!(f, "started by {}", restart_reason_name(reason))
+            }
+            EventKind::DriverCheck { answers: true } => f.write_str("driver answers"),
+            EventKind::DriverCheck { answers: false } => f.write_str("driver not answering"),
+            EventKind::HubSettled(hub) => write!(
+                f,
+                "hub settled {}mV raw={} ({})",
+                hub.millivolts(),
+                hub.raw,
+                hub.state().name()
+            ),
+            EventKind::MoveStarted(Direction::Feed) => f.write_str("move feed"),
+            EventKind::MoveStarted(Direction::Retract) => f.write_str("move retract"),
+            EventKind::MoveStopped {
+                steps,
+                reason,
+                off_after_us,
+            } => {
+                f.write_str("move stopped ")?;
+                write_travel(f, steps)?;
+                write!(f, " ({})", stop_reason_name(reason))?;
+                match off_after_us {
+                    Some(us) => {
+                        let tenths_of_ms = (us + 50) / 100;
+                        write!(
+                            f,
+                            ", motor off after {}.{} ms",
+                            tenths_of_ms / 10,
+                            tenths_of_ms % 10
+                        )
+                    }
+                    None => Ok(()),
+                }
+            }
+            EventKind::MoveFailed { steps, error } => {
+                f.write_str("move failed ")?;
+                write_travel(f, steps)?;
+                write!(f, " ({})", move_error_name(error))
+            }
         }
+    }
+}
+
+fn write_travel(f: &mut Formatter<'_>, steps: u32) -> fmt::Result {
+    let tenths = tenths_of_mm(steps);
+    write!(f, "after {}.{} mm, {steps} steps", tenths / 10, tenths % 10)
+}
+
+fn restart_reason_name(reason: RestartReason) -> &'static str {
+    match reason {
+        RestartReason::PowerOn => "power on",
+        RestartReason::Watchdog => "watchdog",
+        RestartReason::Panic => "panic",
+        RestartReason::Other => "other",
+    }
+}
+
+fn stop_reason_name(reason: StopReason) -> &'static str {
+    match reason {
+        StopReason::Released => "released",
+        StopReason::ReleasedEarly => "released before first step",
+        StopReason::Limit => "limit",
+        StopReason::OtherButton => "other button",
+        StopReason::BufferMoved => "buffer moved",
+    }
+}
+
+fn move_error_name(error: MoveError) -> &'static str {
+    match error {
+        MoveError::NotAnswering => "driver not answering",
+        MoveError::WrongDriver => "wrong driver",
+        MoveError::SettingsNotAccepted => "driver settings not accepted",
+        MoveError::Restarted => "driver restarted",
+        MoveError::Fault => "driver fault",
+        MoveError::StaleInputs => "inputs stale",
     }
 }
 
@@ -134,10 +250,7 @@ mod tests {
             "[   13.020] hub 1650mV raw=2047 (main)\r\n"
         );
         assert_eq!(format_dropped(3), "dropped 3 events\r\n");
-        assert_eq!(
-            crate::START_LINE,
-            "odoshi 0.1.0 watch-only, motor disabled\r\n"
-        );
+        assert_eq!(crate::START_LINE, "odoshi 0.2.0 motor bring-up\r\n");
     }
 
     #[test]
@@ -157,5 +270,86 @@ mod tests {
              outlet1=high(at rest) outlet2=low(tooth) load=high(released) retract=high(released) \
              gpio3=high gpio13=high hub=3300mV raw=4095(disconnected)\r\n"
         );
+    }
+
+    #[test]
+    fn motor_lines_match_the_spec() {
+        use EventKind::*;
+        let line = |kind| {
+            format_line(&Event {
+                at_ms: 12_345,
+                kind,
+            })
+        };
+        let hub = HubReading { raw: 1762 };
+        for (kind, text) in [
+            (Started(RestartReason::PowerOn), "started by power on"),
+            (Started(RestartReason::Watchdog), "started by watchdog"),
+            (Started(RestartReason::Panic), "started by panic"),
+            (Started(RestartReason::Other), "started by other"),
+            (DriverCheck { answers: true }, "driver answers"),
+            (DriverCheck { answers: false }, "driver not answering"),
+            (HubSettled(hub), "hub settled 1420mV raw=1762 (main)"),
+            (MoveStarted(Direction::Feed), "move feed"),
+            (MoveStarted(Direction::Retract), "move retract"),
+            (
+                stopped(12_898, StopReason::Limit, None),
+                "move stopped after 50.0 mm, 12898 steps (limit)",
+            ),
+            (
+                stopped(6036, StopReason::Released, Some(4_249)),
+                "move stopped after 23.4 mm, 6036 steps (released), motor off after 4.2 ms",
+            ),
+            (
+                stopped(50, StopReason::OtherButton, Some(960)),
+                "move stopped after 0.2 mm, 50 steps (other button), motor off after 1.0 ms",
+            ),
+            (
+                stopped(0, StopReason::ReleasedEarly, None),
+                "move stopped after 0.0 mm, 0 steps (released before first step)",
+            ),
+            (
+                stopped(0, StopReason::BufferMoved, None),
+                "move stopped after 0.0 mm, 0 steps (buffer moved)",
+            ),
+            (
+                failed(MoveError::NotAnswering),
+                "move failed after 0.0 mm, 0 steps (driver not answering)",
+            ),
+            (
+                failed(MoveError::WrongDriver),
+                "move failed after 0.0 mm, 0 steps (wrong driver)",
+            ),
+            (
+                failed(MoveError::SettingsNotAccepted),
+                "move failed after 0.0 mm, 0 steps (driver settings not accepted)",
+            ),
+            (
+                failed(MoveError::Restarted),
+                "move failed after 0.0 mm, 0 steps (driver restarted)",
+            ),
+            (
+                failed(MoveError::Fault),
+                "move failed after 0.0 mm, 0 steps (driver fault)",
+            ),
+            (
+                failed(MoveError::StaleInputs),
+                "move failed after 0.0 mm, 0 steps (inputs stale)",
+            ),
+        ] {
+            assert_eq!(line(kind), format!("[   12.345] {text}\r\n").as_str());
+        }
+    }
+
+    fn stopped(steps: u32, reason: StopReason, off_after_us: Option<u32>) -> EventKind {
+        EventKind::MoveStopped {
+            steps,
+            reason,
+            off_after_us,
+        }
+    }
+
+    fn failed(error: MoveError) -> EventKind {
+        EventKind::MoveFailed { steps: 0, error }
     }
 }

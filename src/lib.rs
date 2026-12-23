@@ -10,8 +10,4 @@ pub mod tmc2209;
 pub mod watcher;
 
 /// First line sent after start-up.
-pub const START_LINE: &str = concat!(
-    "odoshi ",
-    env!("CARGO_PKG_VERSION"),
-    " watch-only, motor disabled\r\n"
-);
+pub const START_LINE: &str = concat!("odoshi ", env!("CARGO_PKG_VERSION"), " motor bring-up\r\n");

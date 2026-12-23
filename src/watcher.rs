@@ -107,6 +107,11 @@ impl Watcher {
         events
     }
 
+    /// The debounced levels in the order of [`Input::ALL`].
+    pub fn levels(&self) -> [Level; Input::COUNT] {
+        core::array::from_fn(|i| self.debouncers[i].level())
+    }
+
     /// A snapshot of the current state, or `None` before the first hub average.
     ///
     /// It counts as printed, so later hub changes are measured from it.
@@ -122,7 +127,7 @@ impl Watcher {
 
     fn snapshot(&self, hub: HubReading) -> EventKind {
         EventKind::Snapshot {
-            levels: core::array::from_fn(|i| self.debouncers[i].level()),
+            levels: self.levels(),
             hub,
         }
     }
@@ -281,8 +286,10 @@ mod tests {
     fn pressing_a_button_adds_a_snapshot() {
         let mut w = started(2866);
         let levels = with(&[(Input::Retract, Level::Low)]);
+        assert_eq!(run(&mut w, 101, 131, levels, 2866), []);
+        assert_eq!(w.levels(), IDLE);
         assert_eq!(
-            run(&mut w, 101, 151, levels, 2866),
+            run(&mut w, 131, 151, levels, 2866),
             [
                 Event {
                     at_ms: 131,
@@ -297,6 +304,7 @@ mod tests {
                 },
             ]
         );
+        assert_eq!(w.levels(), levels);
     }
 
     #[test]

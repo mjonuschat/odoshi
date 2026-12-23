@@ -91,7 +91,6 @@ pub async fn next_earlier_line(from: u32) -> Option<(Line, u32)> {
 }
 
 /// Whether every event emitted so far has been written or discarded.
-#[expect(dead_code, reason = "only a move has to wait for this")]
 pub fn all_stored() -> bool {
     FINISHED.load(Ordering::Relaxed) == STORAGE_QUEUE.accepted()
 }

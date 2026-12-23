@@ -1,10 +1,14 @@
 #![no_std]
 #![no_main]
 //! Firmware for the Panda Bamboo Feeder: reports every sensor and button over UART0, stores the
-//! same lines in flash and keeps the motor disabled.
+//! same lines in flash and moves filament while a button is held.
 
+mod driver;
+mod motor;
 mod output;
 mod storage;
+
+use core::sync::atomic::Ordering;
 
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Ticker};
@@ -15,17 +19,23 @@ use esp_hal::peripherals::GPIO;
 use esp_hal::ram;
 use esp_hal::rtc_cntl::SocResetReason;
 use esp_hal::system::reset_reason;
-use esp_hal::timer::timg::TimerGroup;
-use esp_hal::uart::{Config as UartConfig, UartTx};
+use esp_hal::timer::timg::{MwdtStage, TimerGroup};
+use esp_hal::uart::{Config as UartConfig, RxConfig, Uart, UartTx};
 use odoshi::input::{Input as FeederInput, Level};
+use odoshi::motion::{InputSample, watchdog_may_feed};
 use odoshi::report::{Event, EventKind, RestartReason};
 use odoshi::watcher::Watcher;
+
+use crate::driver::Driver;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
 const SAMPLE_PERIOD: Duration = Duration::from_millis(1);
 
 const TICKS_PER_HUB_SAMPLE: u8 = 10;
+
+/// Time without service after which the watchdog restarts the chip.
+const WATCHDOG_TIMEOUT: esp_hal::time::Duration = esp_hal::time::Duration::from_secs(1);
 
 const MOTOR_ENABLE_PIN: u32 = 20;
 
@@ -81,11 +91,11 @@ fn take_restart_reason() -> RestartReason {
 async fn main(spawner: Spawner) -> ! {
     let peripherals = esp_hal::init(esp_hal::Config::default());
 
-    // Motor enable is active low, so it goes high before anything else. All four stay bound for as
-    // long as the firmware runs.
-    let _motor_enable = Output::new(peripherals.GPIO20, PinLevel::High, OutputConfig::default());
-    let _motor_step = Output::new(peripherals.GPIO9, PinLevel::Low, OutputConfig::default());
-    let _motor_dir = Output::new(peripherals.GPIO10, PinLevel::Low, OutputConfig::default());
+    // Motor enable is active low, so it goes high before anything else.
+    let motor_enable = Output::new(peripherals.GPIO20, PinLevel::High, OutputConfig::default());
+    let motor_step = Output::new(peripherals.GPIO9, PinLevel::Low, OutputConfig::default());
+    let motor_dir = Output::new(peripherals.GPIO10, PinLevel::Low, OutputConfig::default());
+    // Bound for as long as the firmware runs, which keeps the buzzer silent.
     let _buzzer = Output::new(peripherals.GPIO1, PinLevel::Low, OutputConfig::default());
 
     esp_rtos::start(TimerGroup::new(peripherals.TIMG0).timer0);
@@ -122,15 +132,48 @@ async fn main(spawner: Spawner) -> ! {
     .into_async();
     spawner.spawn(output::serial_task(uart).expect("the serial task is spawned only once"));
     spawner.spawn(storage::store_task().expect("the store task is spawned only once"));
-    output::REPLAY.signal(true);
+
+    let driver_uart = Uart::new(
+        peripherals.UART1,
+        UartConfig::default()
+            .with_baudrate(driver::BAUD_RATE)
+            // Every byte is handed over at once, so a reply is noticed without waiting for a pause.
+            .with_rx(RxConfig::default().with_fifo_full_threshold(1)),
+    )
+    .expect("38400 baud is a valid UART setting")
+    .with_tx(peripherals.GPIO11)
+    .with_rx(peripherals.GPIO12)
+    .into_async();
+    spawner.spawn(
+        motor::motor_task(
+            motor_enable,
+            motor_dir,
+            motor_step,
+            peripherals.RMT,
+            (peripherals.RMT_CH0, peripherals.RMT_CH1),
+            Driver::new(driver_uart),
+        )
+        .expect("the motor task is spawned only once"),
+    );
 
     let mut watcher = Watcher::new(read_levels(&inputs));
+    let mut settled = watcher.levels();
+    let mut changed_us = 0;
+    #[cfg(feature = "hang-sampling")]
+    let mut motor_on_since = None;
+
+    let mut watchdog = TimerGroup::new(peripherals.TIMG1).wdt;
+    watchdog.set_timeout(MwdtStage::Stage0, WATCHDOG_TIMEOUT);
+    // This also makes stage 0 reset the whole chip.
+    watchdog.enable();
+
     let mut resync_due = false;
     let mut ticks_since_hub_sample = 0;
     let mut ticker = Ticker::every(SAMPLE_PERIOD);
     loop {
         ticker.next().await;
-        let now_ms = Instant::now().as_millis();
+        let now = Instant::now();
+        let (now_ms, sampled_us) = (now.as_millis(), now.as_micros());
         let levels = read_levels(&inputs);
 
         ticks_since_hub_sample += 1;
@@ -140,7 +183,35 @@ async fn main(spawner: Spawner) -> ! {
                 .expect("the hub pin is configured on this ADC")
         });
 
-        for event in watcher.tick(now_ms, levels, hub_raw) {
+        let events = watcher.tick(now_ms, levels, hub_raw);
+        if watcher.levels() != settled {
+            settled = watcher.levels();
+            changed_us = sampled_us;
+        }
+        motor::INPUTS.lock(|inputs| {
+            inputs.set(InputSample {
+                sampled_us,
+                changed_us,
+                raw: levels,
+                settled,
+            });
+        });
+
+        let motor_on = motor::MOTOR_ON.load(Ordering::Relaxed);
+        let progress_ms = motor::PROGRESS_MS.load(Ordering::Relaxed);
+        // Cut to 32 bits like `progress_ms`, so that their difference stays right after a wrap.
+        if watchdog_may_feed(now_ms as u32, motor_on, progress_ms) {
+            watchdog.feed();
+        }
+
+        #[cfg(feature = "hang-sampling")]
+        if !motor_on {
+            motor_on_since = None;
+        } else if now - *motor_on_since.get_or_insert(now) >= motor::HANG_AFTER {
+            core::future::pending::<()>().await;
+        }
+
+        for event in events {
             if !output::emit(event) {
                 resync_due = true;
             }

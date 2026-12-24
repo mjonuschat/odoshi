@@ -2,6 +2,7 @@
 
 use core::fmt::{self, Display, Formatter, Write};
 
+use crate::feeder::{Note, Problem, State};
 use crate::hub::HubReading;
 use crate::input::{Input, Level};
 use crate::motion::{Direction, MoveError, StopReason, tenths_of_mm};
@@ -61,6 +62,13 @@ pub enum EventKind {
         steps: u32,
         /// What went wrong.
         error: MoveError,
+    },
+    /// Something the feeder did on its own.
+    Feeder(Note),
+    /// How long it took to switch the motor off.
+    MotorOff {
+        /// Microseconds it took.
+        after_us: u32,
     },
 }
 
@@ -135,13 +143,8 @@ impl Display for Event {
                 write!(f, " ({})", stop_reason_name(reason))?;
                 match off_after_us {
                     Some(us) => {
-                        let tenths_of_ms = (us + 50) / 100;
-                        write!(
-                            f,
-                            ", motor off after {}.{} ms",
-                            tenths_of_ms / 10,
-                            tenths_of_ms % 10
-                        )
+                        f.write_str(", ")?;
+                        write_motor_off(f, us)
                     }
                     None => Ok(()),
                 }
@@ -151,6 +154,8 @@ impl Display for Event {
                 write_travel(f, steps)?;
                 write!(f, " ({})", move_error_name(error))
             }
+            EventKind::Feeder(note) => write_note(f, note),
+            EventKind::MotorOff { after_us } => write_motor_off(f, after_us),
         }
     }
 }
@@ -158,6 +163,58 @@ impl Display for Event {
 fn write_travel(f: &mut Formatter<'_>, steps: u32) -> fmt::Result {
     let tenths = tenths_of_mm(u64::from(steps));
     write!(f, "after {}.{} mm, {steps} steps", tenths / 10, tenths % 10)
+}
+
+fn write_motor_off(f: &mut Formatter<'_>, after_us: u32) -> fmt::Result {
+    let tenths_of_ms = (after_us + 50) / 100;
+    write!(
+        f,
+        "motor off after {}.{} ms",
+        tenths_of_ms / 10,
+        tenths_of_ms % 10
+    )
+}
+
+fn write_note(f: &mut Formatter<'_>, note: Note) -> fmt::Result {
+    match note {
+        Note::Entered(state) => write!(f, "state {}", state_name(state)),
+        Note::GaveUp(problem) => write!(f, "gave up: {}", problem_name(problem)),
+        Note::SpoolEmpty => f.write_str("spool empty"),
+        Note::HeldByPrinter => f.write_str("filament held by the printer"),
+        Note::LoadIgnored => f.write_str("load ignored, buffer not at rest"),
+        Note::Fed { steps, refills } => {
+            let tenths = tenths_of_mm(steps);
+            write!(
+                f,
+                "fed {}.{} mm, {refills} refills",
+                tenths / 10,
+                tenths % 10
+            )
+        }
+    }
+}
+
+fn state_name(state: State) -> &'static str {
+    match state {
+        State::Empty => "empty",
+        State::Parking => "parking",
+        State::Ready => "ready",
+        State::Loading => "loading",
+        State::Automatic => "automatic",
+        State::Unloading => "unloading",
+    }
+}
+
+fn problem_name(problem: Problem) -> &'static str {
+    match problem {
+        Problem::NotGripped => "filament not gripped",
+        Problem::ExtruderNotReached => "extruder not reached",
+        Problem::NotFilling => "buffer not filling",
+        Problem::NotHolding => "buffer not holding",
+        Problem::BufferStuck => "buffer stuck",
+        Problem::NotEjected => "filament not ejected",
+        Problem::Motor(error) => move_error_name(error),
+    }
 }
 
 fn restart_reason_name(reason: RestartReason) -> &'static str {
@@ -250,7 +307,7 @@ mod tests {
             "[   13.020] hub 1650mV raw=2047 (main)\r\n"
         );
         assert_eq!(format_dropped(3), "dropped 3 events\r\n");
-        assert_eq!(crate::START_LINE, "odoshi 0.2.0 motor bring-up\r\n");
+        assert_eq!(crate::START_LINE, "odoshi 0.3.0 automatic feeding\r\n");
     }
 
     #[test]
@@ -336,6 +393,76 @@ mod tests {
                 failed(MoveError::StaleInputs),
                 "move failed after 0.0 mm, 0 steps (inputs stale)",
             ),
+        ] {
+            assert_eq!(line(kind), format!("[   12.345] {text}\r\n").as_str());
+        }
+    }
+
+    #[test]
+    fn feeder_lines_match_the_spec() {
+        use EventKind::{Feeder, MotorOff};
+        use Note::*;
+        let line = |kind| {
+            format_line(&Event {
+                at_ms: 12_345,
+                kind,
+            })
+        };
+        let motor = |error| Feeder(GaveUp(Problem::Motor(error)));
+        for (kind, text) in [
+            (Feeder(Entered(State::Empty)), "state empty"),
+            (Feeder(Entered(State::Parking)), "state parking"),
+            (Feeder(Entered(State::Ready)), "state ready"),
+            (Feeder(Entered(State::Loading)), "state loading"),
+            (Feeder(Entered(State::Automatic)), "state automatic"),
+            (Feeder(Entered(State::Unloading)), "state unloading"),
+            (
+                Feeder(GaveUp(Problem::NotGripped)),
+                "gave up: filament not gripped",
+            ),
+            (
+                Feeder(GaveUp(Problem::ExtruderNotReached)),
+                "gave up: extruder not reached",
+            ),
+            (
+                Feeder(GaveUp(Problem::NotFilling)),
+                "gave up: buffer not filling",
+            ),
+            (
+                Feeder(GaveUp(Problem::NotHolding)),
+                "gave up: buffer not holding",
+            ),
+            (
+                Feeder(GaveUp(Problem::BufferStuck)),
+                "gave up: buffer stuck",
+            ),
+            (
+                Feeder(GaveUp(Problem::NotEjected)),
+                "gave up: filament not ejected",
+            ),
+            (
+                motor(MoveError::NotAnswering),
+                "gave up: driver not answering",
+            ),
+            (motor(MoveError::WrongDriver), "gave up: wrong driver"),
+            (
+                motor(MoveError::SettingsNotAccepted),
+                "gave up: driver settings not accepted",
+            ),
+            (motor(MoveError::Restarted), "gave up: driver restarted"),
+            (motor(MoveError::Fault), "gave up: driver fault"),
+            (motor(MoveError::StaleInputs), "gave up: inputs stale"),
+            (Feeder(SpoolEmpty), "spool empty"),
+            (Feeder(HeldByPrinter), "filament held by the printer"),
+            (Feeder(LoadIgnored), "load ignored, buffer not at rest"),
+            (
+                Feeder(Fed {
+                    steps: 85_000_000,
+                    refills: 34_321,
+                }),
+                "fed 329507.8 mm, 34321 refills",
+            ),
+            (MotorOff { after_us: 849 }, "motor off after 0.8 ms"),
         ] {
             assert_eq!(line(kind), format!("[   12.345] {text}\r\n").as_str());
         }

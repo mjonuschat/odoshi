@@ -156,7 +156,7 @@ impl Display for Event {
 }
 
 fn write_travel(f: &mut Formatter<'_>, steps: u32) -> fmt::Result {
-    let tenths = tenths_of_mm(steps);
+    let tenths = tenths_of_mm(u64::from(steps));
     write!(f, "after {}.{} mm, {steps} steps", tenths / 10, tenths % 10)
 }
 

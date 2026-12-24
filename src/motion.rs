@@ -220,9 +220,15 @@ impl Travel {
 }
 
 /// Distance that `steps` cover, rounded to tenths of a millimetre.
-pub fn tenths_of_mm(steps: u32) -> u32 {
-    const UM_PER_TENTH: u32 = 100;
-    (steps * UM_PER_TURN + STEPS_PER_TURN * UM_PER_TENTH / 2) / (STEPS_PER_TURN * UM_PER_TENTH)
+pub fn tenths_of_mm(steps: u64) -> u64 {
+    const UM_PER_TENTH: u64 = 100;
+    const DIVISOR: u64 = STEPS_PER_TURN as u64 * UM_PER_TENTH;
+    (steps * u64::from(UM_PER_TURN) + DIVISOR / 2) / DIVISOR
+}
+
+/// Whole steps that fit into `mm` millimetres.
+pub const fn steps_for_mm(mm: u32) -> u32 {
+    (mm as u64 * 1_000 * STEPS_PER_TURN as u64 / UM_PER_TURN as u64) as u32
 }
 
 /// Whether the watchdog may be fed: a powered motor must have made progress recently.
@@ -401,5 +407,17 @@ mod tests {
     fn watchdog_judges_progress_across_a_clock_wrap() {
         assert!(watchdog_may_feed(200, true, u32::MAX - 100));
         assert!(!watchdog_may_feed(500, true, u32::MAX - 100));
+    }
+
+    #[test]
+    fn distances_do_not_overflow() {
+        assert_eq!(
+            [10, 30, 50, 60, 2_000, 2_500].map(steps_for_mm),
+            [2_579, 7_738, 12_898, 15_477, 515_920, 644_901]
+        );
+        assert_eq!(
+            [12_898, 173_346, 644_901, 85_000_000].map(tenths_of_mm),
+            [500, 6_720, 25_000, 3_295_078]
+        );
     }
 }

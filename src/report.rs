@@ -5,7 +5,7 @@ use core::fmt::{self, Display, Formatter, Write};
 use crate::feeder::{Note, Problem, State};
 use crate::hub::HubReading;
 use crate::input::{Input, Level};
-use crate::motion::{Direction, MoveError, StopReason, tenths_of_mm};
+use crate::motion::{MoveError, tenths_of_mm};
 
 /// Bytes a serial line can hold, enough for the longest snapshot.
 pub const LINE_CAPACITY: usize = 256;
@@ -45,24 +45,6 @@ pub enum EventKind {
     },
     /// The hub reading after it has had time to settle.
     HubSettled(HubReading),
-    /// A move began.
-    MoveStarted(Direction),
-    /// A move was stopped.
-    MoveStopped {
-        /// Steps taken.
-        steps: u32,
-        /// Why it stopped.
-        reason: StopReason,
-        /// Time it took to switch the motor off, when a stop had to be timed.
-        off_after_us: Option<u32>,
-    },
-    /// A move failed.
-    MoveFailed {
-        /// Steps taken.
-        steps: u32,
-        /// What went wrong.
-        error: MoveError,
-    },
     /// Something the feeder did on its own.
     Feeder(Note),
     /// How long it took to switch the motor off.
@@ -131,38 +113,10 @@ impl Display for Event {
                 hub.raw,
                 hub.state().name()
             ),
-            EventKind::MoveStarted(Direction::Feed) => f.write_str("move feed"),
-            EventKind::MoveStarted(Direction::Retract) => f.write_str("move retract"),
-            EventKind::MoveStopped {
-                steps,
-                reason,
-                off_after_us,
-            } => {
-                f.write_str("move stopped ")?;
-                write_travel(f, steps)?;
-                write!(f, " ({})", stop_reason_name(reason))?;
-                match off_after_us {
-                    Some(us) => {
-                        f.write_str(", ")?;
-                        write_motor_off(f, us)
-                    }
-                    None => Ok(()),
-                }
-            }
-            EventKind::MoveFailed { steps, error } => {
-                f.write_str("move failed ")?;
-                write_travel(f, steps)?;
-                write!(f, " ({})", move_error_name(error))
-            }
             EventKind::Feeder(note) => write_note(f, note),
             EventKind::MotorOff { after_us } => write_motor_off(f, after_us),
         }
     }
-}
-
-fn write_travel(f: &mut Formatter<'_>, steps: u32) -> fmt::Result {
-    let tenths = tenths_of_mm(u64::from(steps));
-    write!(f, "after {}.{} mm, {steps} steps", tenths / 10, tenths % 10)
 }
 
 fn write_motor_off(f: &mut Formatter<'_>, after_us: u32) -> fmt::Result {
@@ -181,6 +135,7 @@ fn write_note(f: &mut Formatter<'_>, note: Note) -> fmt::Result {
         Note::GaveUp(problem) => write!(f, "gave up: {}", problem_name(problem)),
         Note::SpoolEmpty => f.write_str("spool empty"),
         Note::HeldByPrinter => f.write_str("filament held by the printer"),
+        Note::PullOut => f.write_str("pull the filament out"),
         Note::LoadIgnored => f.write_str("load ignored, buffer not at rest"),
         Note::Fed { steps, refills } => {
             let tenths = tenths_of_mm(steps);
@@ -223,16 +178,6 @@ fn restart_reason_name(reason: RestartReason) -> &'static str {
         RestartReason::Watchdog => "watchdog",
         RestartReason::Panic => "panic",
         RestartReason::Other => "other",
-    }
-}
-
-fn stop_reason_name(reason: StopReason) -> &'static str {
-    match reason {
-        StopReason::Released => "released",
-        StopReason::ReleasedEarly => "released before first step",
-        StopReason::Limit => "limit",
-        StopReason::OtherButton => "other button",
-        StopReason::BufferMoved => "buffer moved",
     }
 }
 
@@ -330,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn motor_lines_match_the_spec() {
+    fn start_driver_and_settled_hub_lines_match_the_spec() {
         use EventKind::*;
         let line = |kind| {
             format_line(&Event {
@@ -347,52 +292,6 @@ mod tests {
             (DriverCheck { answers: true }, "driver answers"),
             (DriverCheck { answers: false }, "driver not answering"),
             (HubSettled(hub), "hub settled 1420mV raw=1762 (external)"),
-            (MoveStarted(Direction::Feed), "move feed"),
-            (MoveStarted(Direction::Retract), "move retract"),
-            (
-                stopped(12_898, StopReason::Limit, None),
-                "move stopped after 50.0 mm, 12898 steps (limit)",
-            ),
-            (
-                stopped(6036, StopReason::Released, Some(4_249)),
-                "move stopped after 23.4 mm, 6036 steps (released), motor off after 4.2 ms",
-            ),
-            (
-                stopped(50, StopReason::OtherButton, Some(960)),
-                "move stopped after 0.2 mm, 50 steps (other button), motor off after 1.0 ms",
-            ),
-            (
-                stopped(0, StopReason::ReleasedEarly, None),
-                "move stopped after 0.0 mm, 0 steps (released before first step)",
-            ),
-            (
-                stopped(0, StopReason::BufferMoved, None),
-                "move stopped after 0.0 mm, 0 steps (buffer moved)",
-            ),
-            (
-                failed(MoveError::NotAnswering),
-                "move failed after 0.0 mm, 0 steps (driver not answering)",
-            ),
-            (
-                failed(MoveError::WrongDriver),
-                "move failed after 0.0 mm, 0 steps (wrong driver)",
-            ),
-            (
-                failed(MoveError::SettingsNotAccepted),
-                "move failed after 0.0 mm, 0 steps (driver settings not accepted)",
-            ),
-            (
-                failed(MoveError::Restarted),
-                "move failed after 0.0 mm, 0 steps (driver restarted)",
-            ),
-            (
-                failed(MoveError::Fault),
-                "move failed after 0.0 mm, 0 steps (driver fault)",
-            ),
-            (
-                failed(MoveError::StaleInputs),
-                "move failed after 0.0 mm, 0 steps (inputs stale)",
-            ),
         ] {
             assert_eq!(line(kind), format!("[   12.345] {text}\r\n").as_str());
         }
@@ -466,17 +365,5 @@ mod tests {
         ] {
             assert_eq!(line(kind), format!("[   12.345] {text}\r\n").as_str());
         }
-    }
-
-    fn stopped(steps: u32, reason: StopReason, off_after_us: Option<u32>) -> EventKind {
-        EventKind::MoveStopped {
-            steps,
-            reason,
-            off_after_us,
-        }
-    }
-
-    fn failed(error: MoveError) -> EventKind {
-        EventKind::MoveFailed { steps: 0, error }
     }
 }

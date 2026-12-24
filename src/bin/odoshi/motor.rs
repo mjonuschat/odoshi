@@ -1,6 +1,6 @@
-//! Turns the motor while a button is held.
+//! Turns the motor as the feeder says.
 
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use core::convert::Infallible;
 use core::pin::pin;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -15,35 +15,38 @@ use esp_hal::gpio::{Level as PinLevel, Output};
 use esp_hal::peripherals::{RMT, RMT_CH0, RMT_CH1};
 use esp_hal::rmt::{PulseCode, Rmt, RmtConfig, TxChannel, TxConfig};
 use esp_hal::time::Rate;
+use odoshi::feeder::{Action, Feeder, Note, Notes, State};
 use odoshi::input::{Input, Level};
-use odoshi::motion::{
-    BURST_STEPS, Direction, End, InputSample, MoveError, Phase, Request, STEP_PERIOD_US,
-    StopReason, Travel, Trigger, check,
-};
+use odoshi::motion::{BURST_STEPS, InputSample, MoveError, STEP_PERIOD_US, inputs_fresh};
 use odoshi::report::{Event, EventKind};
 use odoshi::tmc2209::Register;
 
+use crate::buzzer::BEEP;
 use crate::driver::Driver;
 use crate::{output, storage};
 
-/// The latest input sample. It starts as both buttons held, so that no press counts before the
-/// first real sample.
+/// The latest input sample. `sampled_us` is 0 until the first real one.
 pub static INPUTS: Mutex<CriticalSectionRawMutex, Cell<InputSample>> =
     Mutex::new(Cell::new(InputSample {
         sampled_us: 0,
         changed_us: 0,
-        raw: [Level::Low; Input::COUNT],
         settled: [Level::Low; Input::COUNT],
     }));
 
 /// Whether the motor is powered.
 pub static MOTOR_ON: AtomicBool = AtomicBool::new(false);
 
-/// When a powered move last made progress, in milliseconds since start, wrapping around.
+/// Whether the feeder is in [`State::Automatic`], where changes of the buffer are not reported.
+pub static QUIET: AtomicBool = AtomicBool::new(false);
+
+/// When the powered motor last made progress, in milliseconds since start, wrapping around.
 pub static PROGRESS_MS: AtomicU32 = AtomicU32::new(0);
 
 /// Time between two looks at the inputs.
 const CHECK_PERIOD: Duration = Duration::from_millis(1);
+
+/// Time without steps before the direction changes.
+const REVERSAL_PAUSE: Duration = Duration::from_millis(1);
 
 /// Time the driver needs at standstill to tune itself.
 const TUNING_WAIT: Duration = Duration::from_millis(150);
@@ -63,7 +66,7 @@ const STEP: PulseCode = PulseCode::new(
     STEP_PERIOD_US - STEP_HIGH_US,
 );
 
-/// Reports whether the driver answers, then runs one move per button press.
+/// Reports whether the driver answers, then does what the feeder says.
 #[embassy_executor::task]
 pub async fn motor_task(
     enable: Output<'static>,
@@ -95,18 +98,123 @@ pub async fn motor_task(
     emit_now(EventKind::DriverCheck { answers });
     output::REPLAY.signal(!answers);
 
-    let mut trigger = Trigger::new();
-    loop {
-        match trigger.poll(&INPUTS.lock(Cell::get)) {
-            Some(Request::Start(direction)) => motor.run_move(direction).await,
-            Some(Request::Blocked) => emit_now(EventKind::MoveStopped {
-                steps: 0,
-                reason: StopReason::BufferMoved,
-                off_after_us: None,
-            }),
-            None => {}
-        }
+    while latest_inputs().sampled_us == 0 {
         Timer::after(CHECK_PERIOD).await;
+    }
+    let watcher = FeederWatcher::new(latest_inputs());
+    loop {
+        watcher.until_on().await;
+        motor.run(&watcher).await;
+    }
+}
+
+/// What is left to report after an update with the action at [`Action::Off`].
+struct Stop {
+    notes: Notes,
+    /// When the button press was accepted, if one turned the action to `Off` in this update.
+    pressed_us: Option<u64>,
+}
+
+/// Keeps the feeder up to date and reports what it does.
+///
+/// One of the `until_…` methods runs at any time, so the feeder never misses an input.
+struct FeederWatcher {
+    feeder: RefCell<Feeder>,
+    /// The sample of the last update.
+    seen: Cell<InputSample>,
+}
+
+impl FeederWatcher {
+    fn new(sample: InputSample) -> FeederWatcher {
+        FeederWatcher {
+            feeder: RefCell::new(Feeder::new(&sample)),
+            seen: Cell::new(sample),
+        }
+    }
+
+    fn action(&self) -> Action {
+        self.feeder.borrow().action()
+    }
+
+    /// Call it before the burst, so that one cut short counts too much and never too little.
+    fn count_burst(&self) {
+        self.feeder.borrow_mut().moved(BURST_STEPS);
+    }
+
+    async fn until_on(&self) {
+        while let Some(stop) = self.update() {
+            self.report(&stop.notes);
+            Timer::after(CHECK_PERIOD).await;
+        }
+    }
+
+    async fn until_off(&self) -> Stop {
+        loop {
+            if let Some(stop) = self.update() {
+                return stop;
+            }
+            Timer::after(CHECK_PERIOD).await;
+        }
+    }
+
+    async fn until_end(&self) -> Result<Stop, MoveError> {
+        loop {
+            if let Some(stop) = self.update_powered()? {
+                return Ok(stop);
+            }
+            Timer::after(CHECK_PERIOD).await;
+        }
+    }
+
+    /// [`FeederWatcher::update`] for a motor that is on or about to be, which needs fresh inputs.
+    fn update_powered(&self) -> Result<Option<Stop>, MoveError> {
+        check_freshness()?;
+        Ok(self.update())
+    }
+
+    /// Updates the feeder. If the motor is to be off, returns what is left to report, so that the
+    /// caller can switch it off first. Otherwise reports it here.
+    fn update(&self) -> Option<Stop> {
+        let sample = latest_inputs();
+        let before = self.seen.replace(sample);
+        let was_off = self.action() == Action::Off;
+        let notes = self
+            .feeder
+            .borrow_mut()
+            .update(Instant::now().as_millis(), &sample);
+        if self.action() != Action::Off {
+            self.report(&notes);
+            return None;
+        }
+        let pressed = [Input::Load, Input::Retract].into_iter().any(|button| {
+            let level = |sample: &InputSample| sample.settled[button as usize];
+            (level(&before), level(&sample)) == (Level::High, Level::Low)
+        });
+        Some(Stop {
+            notes,
+            pressed_us: (pressed && !was_off).then_some(sample.changed_us),
+        })
+    }
+
+    /// Ends what the feeder was doing because of `error`. The motor must already be off.
+    fn fail(&self, error: MoveError) {
+        let now_ms = Instant::now().as_millis();
+        let notes = self
+            .feeder
+            .borrow_mut()
+            .failed(now_ms, &latest_inputs(), error);
+        self.report(&notes);
+    }
+
+    fn report(&self, notes: &[Note]) {
+        for &note in notes {
+            emit_now(EventKind::Feeder(note));
+            if note.beeps() {
+                BEEP.signal(());
+            }
+        }
+        let automatic = self.feeder.borrow().state() == State::Automatic;
+        QUIET.store(automatic, Ordering::Relaxed);
     }
 }
 
@@ -119,84 +227,65 @@ struct Motor<'a> {
 }
 
 impl Motor<'_> {
-    async fn run_move(&mut self, direction: Direction) {
-        emit_now(EventKind::MoveStarted(direction));
-
+    /// Prepares the driver and runs the motor until the action is [`Action::Off`] or an error ends
+    /// it.
+    async fn run(&mut self, watcher: &FeederWatcher) {
         let preparing = async {
             while !storage::all_stored() {
                 Timer::after(CHECK_PERIOD).await;
             }
-            // Flash access stops everything else, so nobody else may have it while the motor is on.
-            let log = storage::LOG.lock().await;
-            self.driver.configure().await.map(|()| log)
+            self.driver.configure().await
         };
-        let prepared = select(stop_watch(direction, Phase::Preparing), preparing).await;
-
-        let kind = match prepared {
-            Either::First(end) => result(end, 0, None),
-            Either::Second(Err(error)) => result(End::Failed(error), 0, None),
-            Either::Second(Ok(log)) => {
-                let kind = self.run_powered(direction).await;
-                drop(log);
-                kind
-            }
-        };
-        emit_now(kind);
+        match select(watcher.until_off(), preparing).await {
+            Either::First(stop) => watcher.report(&stop.notes),
+            Either::Second(Err(error)) => watcher.fail(error),
+            Either::Second(Ok(())) => self.run_powered(watcher).await,
+        }
     }
 
-    /// Powers the motor, moves until something ends the move, and returns what to report. If the
-    /// inputs already end the move, the motor stays off.
-    async fn run_powered(&mut self, direction: Direction) -> EventKind {
-        // The inputs can have changed since `stop_watch` last looked. Nothing from here to
+    /// Powers the motor and does what the feeder says until the motor must be off. If it must be
+    /// off already, it is never switched on.
+    async fn run_powered(&mut self, watcher: &FeederWatcher) {
+        // The inputs can have changed since `until_off` last looked. Nothing from here to
         // switching on waits, so this is the last chance to see it.
-        if let Err(end) = check_inputs(direction, Phase::Preparing) {
-            return result(end, 0, None);
+        match watcher.update_powered() {
+            Ok(None) => {}
+            Ok(Some(stop)) => return watcher.report(&stop.notes),
+            Err(error) => return watcher.fail(error),
         }
 
-        self.direction_pin.set_level(match direction {
-            Direction::Feed => PinLevel::High,
-            Direction::Retract => PinLevel::Low,
-        });
-
-        let mut travel = Travel::new();
-        let burst_start_us = Cell::new(None);
         let driver_ready = Signal::<NoopRawMutex, ()>::new();
-        let (end, off_us) = {
+        let (ended, off_us) = {
             // Pinned here and not inside the `select3`, which would drop them, and so clean up
-            // the UART and the pulses, before the motor is off.
-            let supervising = pin!(supervise_driver(&mut self.driver, &driver_ready));
+            // the UART and the pulses and give the log back, before the motor is off.
+            let supervising = pin!(supervise_driver(&mut self.driver, watcher, &driver_ready));
             let stepping = pin!(async {
                 driver_ready.wait().await;
-                send_bursts(
-                    direction,
-                    &mut self.step_channel,
-                    &mut travel,
-                    &burst_start_us,
-                )
-                .await
+                send_bursts(watcher, &mut self.direction_pin, &mut self.step_channel).await
             });
             // Declared last, so that it is also dropped first.
             let mut power = MotorPower::on(&mut self.enable);
 
-            let running = select3(stop_watch(direction, Phase::Powered), supervising, stepping);
+            let running = select3(watcher.until_end(), supervising, stepping);
             #[cfg(feature = "hang-test")]
             let running = crate::hang::during(running);
             let ended = running.await;
-            let off_us = power.off();
-
-            let end = match ended {
-                Either3::First(end) | Either3::Third(end) => end,
-                Either3::Second(Err(error)) => End::Failed(error),
-            };
-            (end, off_us)
+            (ended, power.off())
         };
 
-        if let Some(start_us) = burst_start_us.get() {
-            travel.cut_burst(off_us - start_us);
+        match ended {
+            Either3::First(Ok(stop)) => {
+                watcher.report(&stop.notes);
+                if let Some(pressed_us) = stop.pressed_us {
+                    emit_now(EventKind::MotorOff {
+                        after_us: off_us.saturating_sub(pressed_us) as u32,
+                    });
+                }
+            }
+            Either3::First(Err(error))
+            | Either3::Second(Err(error))
+            | Either3::Third(Err(error)) => watcher.fail(error),
         }
-        let changed_us = INPUTS.lock(Cell::get).changed_us;
-        let off_after_us = off_us.saturating_sub(changed_us) as u32;
-        result(end, travel.steps(), Some(off_after_us))
     }
 }
 
@@ -207,7 +296,7 @@ struct MotorPower<'a> {
 
 impl<'a> MotorPower<'a> {
     fn on(enable: &'a mut Output<'static>) -> MotorPower<'a> {
-        // Before `MOTOR_ON`, so that the watchdog never judges the progress of an earlier move.
+        // Before `MOTOR_ON`, so that the watchdog never judges the progress of an earlier run.
         report_progress();
         MOTOR_ON.store(true, Ordering::Relaxed);
         enable.set_low();
@@ -229,24 +318,22 @@ impl Drop for MotorPower<'_> {
     }
 }
 
-/// Returns once the inputs say that the move must end.
-async fn stop_watch(direction: Direction, phase: Phase) -> End {
-    loop {
-        if let Err(end) = check_inputs(direction, phase) {
-            return end;
-        }
-        Timer::after(CHECK_PERIOD).await;
-    }
+fn latest_inputs() -> InputSample {
+    INPUTS.lock(Cell::get)
 }
 
-fn check_inputs(direction: Direction, phase: Phase) -> Result<(), End> {
-    let sample = INPUTS.lock(Cell::get);
-    check(direction, phase, Instant::now().as_micros(), &sample)
+fn check_freshness() -> Result<(), MoveError> {
+    if inputs_fresh(Instant::now().as_micros(), &latest_inputs()) {
+        Ok(())
+    } else {
+        Err(MoveError::StaleInputs)
+    }
 }
 
 /// Lets the powered driver tune itself, signals `ready` and then keeps checking its health.
 async fn supervise_driver(
     driver: &mut Driver,
+    watcher: &FeederWatcher,
     ready: &Signal<NoopRawMutex, ()>,
 ) -> Result<Infallible, MoveError> {
     Timer::after(PROGRESS_PERIOD).await;
@@ -260,57 +347,59 @@ async fn supervise_driver(
     loop {
         health_checks.next().await;
         driver.healthy().await?;
+        // While the motor should turn, only bursts count, or else this would hide that they stopped.
+        if watcher.action() == Action::Hold && check_freshness().is_ok() {
+            report_progress();
+        }
     }
 }
 
-/// Sends bursts until the inputs or the distance end the move. `burst_start_us` is set while a
-/// burst is running.
+/// Sends bursts while the feeder wants movement, until the inputs are stale. Holds the log
+/// meanwhile, because flash access would stop everything else.
 async fn send_bursts(
-    direction: Direction,
+    watcher: &FeederWatcher,
+    direction_pin: &mut Output<'static>,
     step_channel: &mut TxChannel<'_, Async>,
-    travel: &mut Travel,
-    burst_start_us: &Cell<Option<u64>>,
-) -> End {
+) -> Result<Infallible, MoveError> {
     let pulses = [STEP; BURST_STEPS as usize];
-    let mut phase = Phase::FirstBurst;
+    let mut log = None;
+    let mut last_step = Instant::now();
+    // The action can change during every wait, so each one is followed by a new look at it.
     loop {
-        if let Err(end) = check_inputs(direction, phase) {
-            return end;
-        }
-        let Some(steps) = travel.next_burst() else {
-            return End::Stopped(StopReason::Limit);
+        let direction = match watcher.action() {
+            Action::Feed => PinLevel::High,
+            Action::PullBack => PinLevel::Low,
+            Action::Hold | Action::Off => {
+                log = None;
+                Timer::after(CHECK_PERIOD).await;
+                continue;
+            }
         };
-        phase = Phase::Powered;
+        if log.is_none() {
+            log = Some(storage::LOG.lock().await);
+            continue;
+        }
+        if direction_pin.output_level() != direction {
+            if last_step.elapsed() < REVERSAL_PAUSE {
+                Timer::at(last_step + REVERSAL_PAUSE).await;
+                continue;
+            }
+            direction_pin.set_level(direction);
+        }
+
+        check_freshness()?;
         report_progress();
-        burst_start_us.set(Some(Instant::now().as_micros()));
+        watcher.count_burst();
         step_channel
-            .transmit_async(&pulses[..usize::from(steps)])
+            .transmit_async(&pulses)
             .await
             .expect("a burst fits into the channel memory");
-        burst_start_us.set(None);
+        last_step = Instant::now();
     }
 }
 
 fn report_progress() {
     PROGRESS_MS.store(Instant::now().as_millis() as u32, Ordering::Relaxed);
-}
-
-/// The event for a move that ended. `off_after_us` is `None` if the motor was never on.
-fn result(end: End, steps: u32, off_after_us: Option<u32>) -> EventKind {
-    match end {
-        End::Stopped(reason) => EventKind::MoveStopped {
-            steps,
-            reason,
-            off_after_us: match reason {
-                StopReason::Released | StopReason::OtherButton | StopReason::BufferMoved => {
-                    off_after_us
-                }
-                // No debounced change caused these.
-                StopReason::ReleasedEarly | StopReason::Limit => None,
-            },
-        },
-        End::Failed(error) => EventKind::MoveFailed { steps, error },
-    }
 }
 
 fn emit_now(kind: EventKind) {

@@ -1,7 +1,8 @@
 //! Hangs on purpose while the motor is on, to try out what switches it off then.
 //!
-//! After power-on, the first move hangs everything, the second only the motor task and the third
-//! only the sampling loop. Each hang ends in a restart. Later moves run normally.
+//! After power-on, the first run of the motor hangs everything, the second only the motor task and
+//! the third only the sampling loop. Each hang ends in a restart. Later runs are normal. With
+//! filament in the feeder and the buffer at rest, a press of Load starts each of the three.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -37,7 +38,7 @@ fn count(hang: u32) {
     unsafe { (&raw mut HANGS).write_volatile(hang + 1) };
 }
 
-/// Awaits `running`, the powered part of a move, or hangs in its place.
+/// Awaits `running`, the powered part of a run, or hangs in its place.
 pub async fn during<T>(running: impl Future<Output = T>) -> T {
     let hang = CURRENT.load(Ordering::Relaxed);
     if hang != EVERYTHING && hang != MOTOR_TASK {

@@ -9,6 +9,10 @@ const PULSES_PER_FILL: u32 = 5;
 /// How long inserted filament must lie at Inlet 1 before it is pulled in.
 const INSERTED_MS: u64 = 500;
 
+/// How long the buffer must stay away from rest before Loading counts as done. Drag lets it spring
+/// back at once, and a printer takes longer than this to empty it.
+const ARRIVED_MS: u64 = 500;
+
 /// A hold that ends sooner than this did not hold.
 const SHORT_HOLD_MS: u64 = 200;
 
@@ -33,8 +37,14 @@ const TAIL_STEPS: u32 = steps_for_mm(10);
 /// Longest pull until the buffer is at rest.
 const BUFFER_RETURN_STEPS: u32 = steps_for_mm(30);
 
+/// Pull before that push, so that filament which is free cannot reach the extruder's gear again.
+const SLACK_STEPS: u32 = steps_for_mm(15);
+
 /// Push that shows whether the printer holds the filament.
 const PROBE_STEPS: u32 = steps_for_mm(10);
+
+/// How long the buffer has to stay away from rest after that push. Drag lets it spring back.
+const SPRING_BACK_MS: u64 = 500;
 
 /// Longest pull until the filament is out.
 const EJECT_STEPS: u32 = steps_for_mm(2_500);
@@ -102,6 +112,8 @@ pub enum Note {
     SpoolEmpty,
     /// The printer holds the filament, so it was not pulled out.
     HeldByPrinter,
+    /// The gear has let go of the filament, but Inlet 1 still sees it.
+    PullOut,
     /// Load was pressed while the buffer is away from rest.
     LoadIgnored,
     /// Totals since automatic feeding began.
@@ -118,7 +130,7 @@ impl Note {
     pub fn beeps(&self) -> bool {
         matches!(
             self,
-            Note::GaveUp(_) | Note::SpoolEmpty | Note::HeldByPrinter
+            Note::GaveUp(_) | Note::SpoolEmpty | Note::HeldByPrinter | Note::PullOut
         )
     }
 }
@@ -138,6 +150,10 @@ enum Mode {
     },
     Ready,
     Loading,
+    /// Loading has filled the buffer. It only counts if the buffer stays full.
+    Arrived {
+        since_ms: u64,
+    },
     Fill,
     Hold {
         since_ms: u64,
@@ -150,9 +166,18 @@ enum Mode {
     EmptyBuffer {
         automatic: bool,
     },
+    /// Pulling back a little before the push.
+    Slack {
+        automatic: bool,
+    },
     /// Pushing to see whether the printer holds the filament.
     Probe {
         automatic: bool,
+    },
+    /// Waiting to see whether the buffer springs back after the push.
+    Settle {
+        automatic: bool,
+        since_ms: u64,
     },
     Eject {
         limit: u32,
@@ -241,13 +266,13 @@ impl Feeder {
     pub fn action(&self) -> Action {
         match self.mode {
             Mode::Empty { .. } | Mode::Ready => Action::Off,
-            Mode::Hold { .. } => Action::Hold,
+            Mode::Arrived { .. } | Mode::Hold { .. } | Mode::Settle { .. } => Action::Hold,
             Mode::Parking { .. }
             | Mode::Loading
             | Mode::Fill
             | Mode::FeedOut { .. }
             | Mode::Probe { .. } => Action::Feed,
-            Mode::EmptyBuffer { .. } | Mode::Eject { .. } => Action::PullBack,
+            Mode::EmptyBuffer { .. } | Mode::Slack { .. } | Mode::Eject { .. } => Action::PullBack,
         }
     }
 
@@ -257,9 +282,15 @@ impl Feeder {
             Mode::Empty { .. } => State::Empty,
             Mode::Parking { .. } => State::Parking,
             Mode::Ready => State::Ready,
-            Mode::Loading | Mode::FeedOut { automatic: false } => State::Loading,
+            Mode::Loading | Mode::Arrived { .. } | Mode::FeedOut { automatic: false } => {
+                State::Loading
+            }
             Mode::Fill | Mode::Hold { .. } | Mode::FeedOut { automatic: true } => State::Automatic,
-            Mode::EmptyBuffer { .. } | Mode::Probe { .. } | Mode::Eject { .. } => State::Unloading,
+            Mode::EmptyBuffer { .. }
+            | Mode::Slack { .. }
+            | Mode::Probe { .. }
+            | Mode::Settle { .. }
+            | Mode::Eject { .. } => State::Unloading,
         }
     }
 
@@ -341,9 +372,18 @@ impl Feeder {
             Mode::Parking { then_load: true } if inlet2 => go(Mode::Loading),
             Mode::Parking { then_load: false } if inlet2 => go(Mode::Ready),
             Mode::Parking { .. } if self.distance >= PARKING_STEPS => give_up(Problem::NotGripped),
-            Mode::Loading if spool_ended => go(Mode::FeedOut { automatic: false }),
-            Mode::Loading if !at_rest => go(Mode::Fill),
+            Mode::Loading | Mode::Arrived { .. } if spool_ended => {
+                go(Mode::FeedOut { automatic: false })
+            }
+            // Drag in the tube can fill the buffer while the filament is still on its way.
+            Mode::Loading if self.pulses >= PULSES_PER_FILL && !at_rest => {
+                go(Mode::Arrived { since_ms: now_ms })
+            }
             Mode::Loading if self.distance >= LOADING_STEPS => give_up(Problem::ExtruderNotReached),
+            Mode::Arrived { .. } if at_rest => go(Mode::Loading),
+            Mode::Arrived { since_ms } if now_ms - since_ms >= ARRIVED_MS => {
+                go(Mode::Hold { since_ms: now_ms })
+            }
             Mode::Fill | Mode::Hold { .. } if spool_ended => go(Mode::FeedOut { automatic: true }),
             Mode::Fill if self.pulses >= PULSES_PER_FILL => {
                 self.refills += 1;
@@ -365,23 +405,41 @@ impl Feeder {
             Mode::FeedOut { .. } if self.distance >= TAIL_STEPS => {
                 Some((Mode::Empty { inserted_ms: None }, Some(Note::SpoolEmpty)))
             }
-            Mode::EmptyBuffer { .. } | Mode::Probe { .. } | Mode::Eject { .. } if !inlet1 => {
+            Mode::EmptyBuffer { .. }
+            | Mode::Slack { .. }
+            | Mode::Probe { .. }
+            | Mode::Settle { .. }
+            | Mode::Eject { .. }
+                if !inlet1 =>
+            {
                 go(Mode::Empty { inserted_ms: None })
             }
-            Mode::EmptyBuffer { automatic } if at_rest => go(Mode::Probe { automatic }),
+            Mode::EmptyBuffer { automatic } if at_rest => go(Mode::Slack { automatic }),
             Mode::EmptyBuffer { .. } if self.distance >= BUFFER_RETURN_STEPS => {
                 give_up(Problem::BufferStuck)
             }
-            Mode::Probe { automatic } if !at_rest => {
+            Mode::Slack { automatic } if self.distance >= SLACK_STEPS => {
+                go(Mode::Probe { automatic })
+            }
+            Mode::Probe { automatic } if self.distance >= PROBE_STEPS => go(Mode::Settle {
+                automatic,
+                since_ms: now_ms,
+            }),
+            Mode::Settle { .. } if at_rest => go(Mode::Eject { limit: EJECT_STEPS }),
+            Mode::Settle {
+                automatic,
+                since_ms,
+            } if now_ms - since_ms >= SPRING_BACK_MS => {
                 let back = if automatic { Mode::Fill } else { Mode::Ready };
                 Some((back, Some(Note::HeldByPrinter)))
             }
-            Mode::Probe { .. } if self.distance >= PROBE_STEPS => {
-                go(Mode::Eject { limit: EJECT_STEPS })
-            }
             Mode::Eject { limit } => {
                 if self.distance >= limit {
-                    return give_up(Problem::NotEjected);
+                    // Once the end is back through the gear, the motor cannot move it any more.
+                    return match inlet2 {
+                        true => give_up(Problem::NotEjected),
+                        false => Some((Mode::Ready, Some(Note::PullOut))),
+                    };
                 }
                 if !inlet2 {
                     // The distance only grows, so the first of these limits stays.
@@ -398,8 +456,14 @@ impl Feeder {
     fn enter(&mut self, now_ms: u64, mode: Mode, reason: Option<Note>) -> Notes {
         let mut notes = Notes::new();
         let before = self.state();
+        // The two metres of Loading count across every time the buffer springs back.
+        if !matches!(
+            (self.mode, mode),
+            (Mode::Loading, Mode::Arrived { .. }) | (Mode::Arrived { .. }, Mode::Loading)
+        ) {
+            self.distance = 0;
+        }
         self.mode = mode;
-        self.distance = 0;
         let after = self.state();
 
         if before == State::Automatic && after != before {
@@ -442,7 +506,7 @@ fn idle(sample: &InputSample) -> Mode {
 /// The first part of unloading. `automatic` is where held filament returns to.
 fn unloading(automatic: bool, at_rest: bool) -> Mode {
     if at_rest {
-        Mode::Probe { automatic }
+        Mode::Slack { automatic }
     } else {
         Mode::EmptyBuffer { automatic }
     }
@@ -492,6 +556,13 @@ mod tests {
         fullest: f64,
         /// The buffer keeps its value whatever happens.
         stuck_buffer: bool,
+        /// Drag in the tube: the buffer gives way while the filament still travels, and springs
+        /// back when the motor stops.
+        drag: bool,
+        /// The extruder grips the filament, so pulling does not move it past the buffer.
+        gripped: bool,
+        /// The gear cannot move filament whose end has gone back through it.
+        lets_go: bool,
         /// Whether the gear moves filament, whether it holds it at standstill, and whether what it
         /// moves arrives in the buffer.
         grips: bool,
@@ -524,6 +595,9 @@ mod tests {
                 buffer: 0.0,
                 fullest: 0.0,
                 stuck_buffer: false,
+                drag: false,
+                gripped: false,
+                lets_go: false,
                 grips: true,
                 holds: true,
                 arrives: true,
@@ -556,7 +630,6 @@ mod tests {
             InputSample {
                 sampled_us: self.now_ms * 1_000,
                 changed_us: 0,
-                raw: levels,
                 settled: levels,
             }
         }
@@ -582,17 +655,23 @@ mod tests {
                             if self.arrives {
                                 self.buffer += past_tube;
                             }
+                        } else if self.drag {
+                            self.buffer += distance / 2.0;
                         }
                     }
                 }
                 Action::PullBack => {
                     let (steps, distance) = self.send_steps();
                     self.pulled += steps;
-                    if self.grips {
-                        self.tail -= distance;
+                    if self.grips && !(self.lets_go && self.tip < 0.0) {
                         let from_buffer = distance.min(self.buffer);
                         self.buffer -= from_buffer;
-                        self.tip -= distance - from_buffer;
+                        let beyond = match self.gripped {
+                            true => 0.0,
+                            false => distance - from_buffer,
+                        };
+                        self.tail -= from_buffer + beyond;
+                        self.tip -= beyond;
                     }
                 }
                 Action::Off | Action::Hold => {}
@@ -600,7 +679,8 @@ mod tests {
             if self.tip >= self.tube {
                 self.buffer -= (self.printer)(self.now_ms);
             }
-            if action == Action::Off || (action == Action::Hold && !self.holds) {
+            let springs_back = self.drag && self.tip < self.tube;
+            if action == Action::Off || (action == Action::Hold && (!self.holds || springs_back)) {
                 self.buffer = 0.0;
             }
             self.buffer = if self.stuck_buffer {
@@ -716,7 +796,6 @@ mod tests {
         InputSample {
             sampled_us: 0,
             changed_us: 0,
-            raw: levels,
             settled: levels,
         }
     }
@@ -867,6 +946,47 @@ mod tests {
         assert_eq!(s.feeder.action(), Action::Off);
     }
 
+    /// Filament parked, and Load pressed.
+    fn loading(tube: f64, drag: bool) -> Sim {
+        let mut s = Sim::new();
+        s.tube = tube;
+        s.drag = drag;
+        s.insert();
+        s.run(2_000);
+        s.press(Button::Load);
+        s
+    }
+
+    #[test]
+    fn drag_in_the_tube_is_not_taken_for_the_extruder() {
+        let mut s = loading(800.0, true);
+        s.run_until_state(State::Automatic);
+        assert!(s.tip >= 800.0, "{}", s.tip);
+        s.run(10_000);
+        assert_eq!((s.gave_up(), s.feeder.state()), (None, State::Automatic));
+    }
+
+    #[test]
+    fn drag_does_not_extend_the_two_metres() {
+        let mut s = loading(3_000.0, true);
+        s.run_until_state(State::Ready);
+        assert_eq!(s.gave_up(), Some(Problem::ExtruderNotReached));
+        assert!((2_000.0..2_010.0).contains(&mm(s.fed)), "{}", mm(s.fed));
+    }
+
+    #[test]
+    fn loading_ends_only_once_the_buffer_stays_full() {
+        let mut s = loading(500.0, false);
+        s.run_until_action(Action::Hold);
+        s.run(499);
+        assert_eq!(s.feeder.state(), State::Loading);
+        s.run(1);
+        assert_eq!(
+            (s.feeder.state(), s.feeder.action()),
+            (State::Automatic, Action::Hold)
+        );
+    }
+
     #[test]
     fn an_unreachable_extruder_ends_loading_after_two_metres() {
         let mut s = Sim::new();
@@ -972,6 +1092,7 @@ mod tests {
     fn held_filament_returns_to_where_retract_was_pressed() {
         let mut s = Sim::new();
         s.automatic();
+        s.gripped = true;
         s.press(Button::Retract);
         s.run(20_000);
         assert!(s.has(Note::HeldByPrinter));
@@ -990,8 +1111,64 @@ mod tests {
     }
 
     #[test]
+    fn filament_resting_at_the_idle_extruder_gear_is_not_held() {
+        let mut s = loading(500.0, false);
+        s.run_until_state(State::Automatic);
+        s.press(Button::Load); // stop, as after a print
+        s.tip = 498.0; // unloaded at the printer: just clear of its gear
+        s.press(Button::Retract);
+        s.run_until_state(State::Empty);
+        assert!(!s.has(Note::HeldByPrinter));
+        assert_eq!(s.gave_up(), None);
+    }
+
+    #[test]
+    fn drag_is_not_taken_for_a_grip() {
+        let mut s = loading(800.0, true);
+        s.run_until_state(State::Automatic);
+        s.press(Button::Load);
+        s.tip = 600.0;
+        s.press(Button::Retract);
+        s.run_until_state(State::Empty);
+        assert!(!s.has(Note::HeldByPrinter));
+    }
+
+    #[test]
+    fn a_grip_is_reported_only_once_the_buffer_stays_pushed() {
+        let mut s = loading(500.0, false);
+        s.run_until_state(State::Automatic);
+        s.press(Button::Load);
+        s.gripped = true;
+        s.press(Button::Retract);
+        s.run_until_action(Action::Hold);
+        s.run(499);
+        assert_eq!(s.feeder.state(), State::Unloading);
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Ready);
+        assert!(s.has(Note::HeldByPrinter));
+    }
+
+    #[test]
+    fn an_end_behind_the_gear_is_for_the_user_to_pull_out() {
+        let mut s = Sim::new();
+        s.lets_go = true;
+        s.insert();
+        s.run(2_000);
+        s.press(Button::Retract);
+        s.run_until_state(State::Ready);
+        assert!(s.has(Note::PullOut) && Note::PullOut.beeps());
+        assert_eq!((s.gave_up(), s.feeder.action()), (None, Action::Off));
+        // Nothing grabs it again, and once it is out the feeder is empty.
+        s.run(10_000);
+        assert_eq!(s.feeder.state(), State::Ready);
+        s.tip = -100.0;
+        s.run(10);
+        assert_eq!(s.feeder.state(), State::Empty);
+    }
+
+    #[test]
     fn unloading_has_limits() {
-        // Never gripped: 10 mm pushed, then at most 50 mm pulled.
+        // Never gripped: 15 mm pulled and 10 pushed to test, then at most 50 mm pulled.
         let mut s = Sim::new();
         s.grips = false;
         s.insert();
@@ -999,8 +1176,8 @@ mod tests {
         s.notes.clear();
         s.press(Button::Retract);
         s.run(200_000);
-        assert_eq!(s.gave_up(), Some(Problem::NotEjected));
-        assert!((49.9..50.3).contains(&mm(s.pulled)), "{}", mm(s.pulled));
+        assert!(s.has(Note::PullOut));
+        assert!((64.9..65.5).contains(&mm(s.pulled)), "{}", mm(s.pulled));
 
         // Gripped, but it never comes out.
         let mut s = Sim::new();
@@ -1012,7 +1189,7 @@ mod tests {
         s.run(200_000);
         assert_eq!(s.gave_up(), Some(Problem::NotEjected));
         assert!(
-            (2_499.0..2_501.0).contains(&mm(s.pulled)),
+            (2_514.0..2_516.0).contains(&mm(s.pulled)),
             "{}",
             mm(s.pulled)
         );

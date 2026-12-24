@@ -1,8 +1,9 @@
 #![no_std]
 #![no_main]
 //! Firmware for the Panda Bamboo Feeder: reports every sensor and button over UART0, stores the
-//! same lines in flash and moves filament while a button is held.
+//! same lines in flash and feeds filament to the printer.
 
+mod buzzer;
 mod driver;
 #[cfg(feature = "hang-test")]
 mod hang;
@@ -97,8 +98,8 @@ async fn main(spawner: Spawner) -> ! {
     let motor_enable = Output::new(peripherals.GPIO20, PinLevel::High, OutputConfig::default());
     let motor_step = Output::new(peripherals.GPIO9, PinLevel::Low, OutputConfig::default());
     let motor_dir = Output::new(peripherals.GPIO10, PinLevel::Low, OutputConfig::default());
-    // Bound for as long as the firmware runs, which keeps the buzzer silent.
-    let _buzzer = Output::new(peripherals.GPIO1, PinLevel::Low, OutputConfig::default());
+    // Low keeps the buzzer silent until its task takes over.
+    let buzzer = Output::new(peripherals.GPIO1, PinLevel::Low, OutputConfig::default());
 
     esp_rtos::start(TimerGroup::new(peripherals.TIMG0).timer0);
 
@@ -137,6 +138,11 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(output::serial_task(uart).expect("the serial task is spawned only once"));
     spawner.spawn(storage::store_task().expect("the store task is spawned only once"));
 
+    spawner.spawn(
+        buzzer::buzzer_task(peripherals.LEDC, buzzer)
+            .expect("the buzzer task is spawned only once"),
+    );
+
     let driver_uart = Uart::new(
         peripherals.UART1,
         UartConfig::default()
@@ -172,6 +178,7 @@ async fn main(spawner: Spawner) -> ! {
     watchdog.enable();
 
     let mut resync_due = false;
+    let mut was_quiet = false;
     let mut ticks_since_hub_sample = 0;
     let mut ticker = Ticker::every(SAMPLE_PERIOD);
     loop {
@@ -196,7 +203,6 @@ async fn main(spawner: Spawner) -> ! {
             inputs.set(InputSample {
                 sampled_us,
                 changed_us,
-                raw: levels,
                 settled,
             });
         });
@@ -211,7 +217,17 @@ async fn main(spawner: Spawner) -> ! {
         #[cfg(feature = "hang-test")]
         sampling_hang.check(motor_on, now).await;
 
+        let quiet = motor::QUIET.load(Ordering::Relaxed);
+        if was_quiet && !quiet {
+            // Shows where the buffer ended up.
+            resync_due = true;
+        }
+        was_quiet = quiet;
+
         for event in events {
+            if quiet && is_buffer_change(&event) {
+                continue;
+            }
             if !output::emit(event) {
                 resync_due = true;
             }
@@ -226,6 +242,13 @@ async fn main(spawner: Spawner) -> ! {
             resync_due = false;
         }
     }
+}
+
+fn is_buffer_change(event: &Event) -> bool {
+    matches!(
+        event.kind,
+        EventKind::Changed(FeederInput::Outlet1 | FeederInput::Outlet2, _)
+    )
 }
 
 fn read_levels(inputs: &[Input<'_>; FeederInput::COUNT]) -> [Level; FeederInput::COUNT] {

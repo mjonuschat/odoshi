@@ -181,7 +181,8 @@ impl FeederWatcher {
         let notes = self
             .feeder
             .borrow_mut()
-            .update(Instant::now().as_millis(), &sample);
+            .update(Instant::now().as_millis(), &sample, true)
+            .notes;
         if self.action() != Action::Off {
             self.report(&notes);
             return None;
@@ -202,7 +203,8 @@ impl FeederWatcher {
         let notes = self
             .feeder
             .borrow_mut()
-            .failed(now_ms, &latest_inputs(), error);
+            .failed(now_ms, &latest_inputs(), error)
+            .notes;
         self.report(&notes);
     }
 

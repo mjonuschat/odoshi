@@ -4,7 +4,7 @@ use crate::input::{Input, Level};
 use crate::motion::{InputSample, MoveError, steps_for_mm};
 
 /// Comb pulses after which a fill is done, about half the travel of the buffer.
-const PULSES_PER_FILL: u32 = 5;
+pub const PULSES_PER_FILL: u32 = 5;
 
 /// How long inserted filament must lie at Inlet 1 before it is pulled in.
 const INSERTED_MS: u64 = 500;
@@ -138,6 +138,15 @@ impl Note {
 /// The notes of one update, in the order they are to be reported.
 pub type Notes = heapless::Vec<Note, 4>;
 
+/// What came of one update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Update {
+    /// What is to be reported.
+    pub notes: Notes,
+    /// Whether a button was newly pressed, even if that had no effect.
+    pub pressed: bool,
+}
+
 /// A [`State`] with the part of it that is under way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -157,6 +166,8 @@ enum Mode {
     Fill,
     Hold {
         since_ms: u64,
+        /// Comb pulses counted when the hold began.
+        filled_at: u32,
     },
     /// Feeding the tail out of the gear, from Automatic or else from Loading.
     FeedOut {
@@ -229,9 +240,14 @@ impl Feeder {
     }
 
     /// Takes the inputs at `now_ms` into account. To be called every millisecond.
-    pub fn update(&mut self, now_ms: u64, sample: &InputSample) -> Notes {
+    ///
+    /// Unless the display is `awake`, a press has no effect here, because it is meant to wake it.
+    pub fn update(&mut self, now_ms: u64, sample: &InputSample, awake: bool) -> Update {
         let press = self.observe(sample);
-        let changed = match press.and_then(|press| self.pressed(press, sample)) {
+        let changed = match press
+            .filter(|_| awake)
+            .and_then(|press| self.pressed(press, sample))
+        {
             Some(change) => Some(change),
             None => self.advance(now_ms, sample),
         };
@@ -243,7 +259,10 @@ impl Feeder {
             self.report_at_ms += REPORT_PERIOD_MS;
             push(&mut notes, self.totals());
         }
-        notes
+        Update {
+            notes,
+            pressed: press.is_some(),
+        }
     }
 
     /// Counts `steps` that are about to be sent, or were just sent, for the current action.
@@ -255,11 +274,14 @@ impl Feeder {
     }
 
     /// Ends whatever the feeder was doing because the motor failed.
-    pub fn failed(&mut self, now_ms: u64, sample: &InputSample, error: MoveError) -> Notes {
+    pub fn failed(&mut self, now_ms: u64, sample: &InputSample, error: MoveError) -> Update {
         // A press in this sample was meant to stop the motor. It must not start it again.
-        self.observe(sample);
+        let pressed = self.observe(sample).is_some();
         let reason = Note::GaveUp(Problem::Motor(error));
-        self.enter(now_ms, idle(sample), Some(reason))
+        Update {
+            notes: self.enter(now_ms, idle(sample), Some(reason)),
+            pressed,
+        }
     }
 
     /// What the motor should do now.
@@ -292,6 +314,20 @@ impl Feeder {
             | Mode::Settle { .. }
             | Mode::Eject { .. } => State::Unloading,
         }
+    }
+
+    /// How full the buffer is, from 0 to [`PULSES_PER_FILL`]. Only 0 is certain, because the comb
+    /// does not show which way the buffer moves.
+    pub fn buffer(&self) -> u8 {
+        if self.outlet1 == Level::High {
+            return 0;
+        }
+        let pulses = match self.mode {
+            // While the motor stands still, the printer empties the buffer.
+            Mode::Hold { filled_at, .. } => PULSES_PER_FILL.saturating_sub(self.pulses - filled_at),
+            _ => self.pulses,
+        };
+        pulses.clamp(1, PULSES_PER_FILL) as u8
     }
 
     /// Follows the comb and the buttons, and returns a new press.
@@ -381,16 +417,20 @@ impl Feeder {
             }
             Mode::Loading if self.distance >= LOADING_STEPS => give_up(Problem::ExtruderNotReached),
             Mode::Arrived { .. } if at_rest => go(Mode::Loading),
-            Mode::Arrived { since_ms } if now_ms - since_ms >= ARRIVED_MS => {
-                go(Mode::Hold { since_ms: now_ms })
-            }
+            Mode::Arrived { since_ms } if now_ms - since_ms >= ARRIVED_MS => go(Mode::Hold {
+                since_ms: now_ms,
+                filled_at: self.pulses,
+            }),
             Mode::Fill | Mode::Hold { .. } if spool_ended => go(Mode::FeedOut { automatic: true }),
             Mode::Fill if self.pulses >= PULSES_PER_FILL => {
                 self.refills += 1;
-                go(Mode::Hold { since_ms: now_ms })
+                go(Mode::Hold {
+                    since_ms: now_ms,
+                    filled_at: self.pulses,
+                })
             }
             Mode::Fill if self.distance >= FILL_STEPS => give_up(Problem::NotFilling),
-            Mode::Hold { since_ms } if at_rest => {
+            Mode::Hold { since_ms, .. } if at_rest => {
                 if now_ms - since_ms < SHORT_HOLD_MS {
                     self.short_holds += 1;
                 } else {
@@ -568,6 +608,9 @@ mod tests {
         grips: bool,
         holds: bool,
         arrives: bool,
+        /// Whether the display is on, and how many presses were reported.
+        awake: bool,
+        presses: u32,
         /// Filament that the printer takes in this millisecond, in mm; negative for a retraction.
         printer: fn(u64) -> f64,
         pressed: [bool; 2], // load, retract
@@ -601,6 +644,8 @@ mod tests {
                 grips: true,
                 holds: true,
                 arrives: true,
+                awake: true,
+                presses: 0,
                 printer: |_| 0.0,
                 pressed: [false, false],
                 notes: Vec::new(),
@@ -691,7 +736,9 @@ mod tests {
             self.fullest = self.fullest.max(self.buffer);
 
             let sample = self.sample();
-            for note in self.feeder.update(self.now_ms, &sample) {
+            let update = self.feeder.update(self.now_ms, &sample, self.awake);
+            self.presses += u32::from(update.pressed);
+            for note in update.notes {
                 self.notes.push((self.now_ms, note));
             }
 
@@ -1261,7 +1308,10 @@ mod tests {
         let mut s = Sim::new();
         s.automatic();
         let sample = s.sample();
-        let notes = s.feeder.failed(s.now_ms, &sample, MoveError::NotAnswering);
+        let notes = s
+            .feeder
+            .failed(s.now_ms, &sample, MoveError::NotAnswering)
+            .notes;
         let problem = Problem::Motor(MoveError::NotAnswering);
         assert!(matches!(notes[0], Note::Fed { .. }));
         assert_eq!(
@@ -1270,5 +1320,81 @@ mod tests {
         );
         assert!(notes[1].beeps() && !notes[2].beeps());
         assert_eq!(s.feeder.action(), Action::Off);
+    }
+
+    #[test]
+    fn a_press_on_a_sleeping_display_changes_nothing() {
+        for pressed in [[true, false], [false, true], [true, true]] {
+            for state in [
+                State::Parking,
+                State::Ready,
+                State::Loading,
+                State::Automatic,
+                State::Unloading,
+            ] {
+                let mut s = Sim::new();
+                s.tube = 1_000.0;
+                s.insert();
+                if !matches!(state, State::Parking | State::Ready) {
+                    s.run(2_000);
+                    s.press(if state == State::Unloading {
+                        Button::Retract
+                    } else {
+                        Button::Load
+                    });
+                }
+                s.run_until_state(state);
+                s.run(100);
+                s.awake = false;
+                s.pressed = pressed;
+                s.run(100);
+                s.pressed = [false, false];
+                s.run(20);
+                assert_eq!((s.presses > 0, s.feeder.state()), (true, state));
+            }
+        }
+    }
+
+    #[test]
+    fn the_press_after_waking_acts() {
+        let mut s = Sim::new();
+        s.automatic();
+        s.awake = false;
+        s.press(Button::Load);
+        assert_eq!(s.feeder.state(), State::Automatic);
+        s.awake = true;
+        s.press(Button::Load);
+        assert_eq!(s.feeder.state(), State::Ready);
+    }
+
+    #[test]
+    fn a_press_is_reported_once_even_if_it_only_wakes() {
+        let mut s = Sim::new();
+        s.insert();
+        s.run(2_000);
+        s.awake = false;
+        s.pressed = [true, false];
+        s.run(5_000); // held for a long time
+        s.pressed = [false, false];
+        s.run(100);
+        assert_eq!((s.presses, s.feeder.state()), (1, State::Ready));
+        s.awake = true;
+        s.press(Button::Load);
+        assert_eq!((s.presses, s.feeder.state()), (2, State::Loading));
+    }
+
+    #[test]
+    fn the_buffer_estimate_follows_holds_and_fills() {
+        let mut s = Sim::new();
+        s.automatic();
+        s.printer = |_| 0.005;
+        let mut seen = vec![s.feeder.buffer()];
+        for _ in 0..3_000 {
+            s.run(1);
+            if seen.last() != Some(&s.feeder.buffer()) {
+                seen.push(s.feeder.buffer());
+            }
+        }
+        assert_eq!(seen[..11], [5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5]);
     }
 }

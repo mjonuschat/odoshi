@@ -17,6 +17,7 @@ required-features = ["firmware"]
 test = false
 
 [dependencies]
+embedded-graphics = "0.8"
 heapless = "0.9.4"
 
 [target.'cfg(target_arch = "xtensa")'.dependencies]
@@ -46,3 +47,6 @@ opt-level = "s"
 # that only at level 2 or 3; below, the chip can lock up at run time.
 [profile.release.package.esp-hal]
 opt-level = 3
+
+[dev-dependencies]
+embedded-graphics-simulator = { version = "0.8", default-features = false }

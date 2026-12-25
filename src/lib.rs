@@ -2,6 +2,7 @@
 //! Firmware logic for the Panda Bamboo Feeder, kept free of hardware access so it is tested on the
 //! host.
 
+pub mod draw;
 pub mod feeder;
 pub mod flash_log;
 pub mod hub;

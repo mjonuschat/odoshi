@@ -188,6 +188,40 @@ fn reason(problem: Problem) -> [&'static str; 2] {
     }
 }
 
+/// One view for every title and text there is. For tests and for the preview pictures.
+#[doc(hidden)]
+pub fn every_view() -> impl Iterator<Item = View> {
+    let states = [
+        (State::Empty, false, false, 0),
+        (State::Ready, true, true, 0),
+        (State::Loading, true, true, 0),
+        (State::Automatic, true, true, 3),
+        (State::Unloading, true, false, 5),
+    ];
+    let status = states
+        .map(|(state, inlet, gear, buffer)| Screen::new(0, state, false).view(inlet, gear, buffer));
+    let messages = [
+        Message::GaveUp(Problem::NotGripped),
+        Message::GaveUp(Problem::ExtruderNotReached),
+        Message::GaveUp(Problem::NotFilling),
+        Message::GaveUp(Problem::NotHolding),
+        Message::GaveUp(Problem::BufferStuck),
+        Message::GaveUp(Problem::NotEjected),
+        Message::GaveUp(Problem::Motor(MoveError::Fault)),
+        Message::GaveUp(Problem::Motor(MoveError::StaleInputs)),
+        Message::Crashed,
+        Message::SpoolEmpty,
+        Message::HeldByPrinter { until_ms: None },
+        Message::LoadIgnored,
+    ];
+    let mut unpowered = Screen::new(0, State::Ready, false);
+    unpowered.power_lost(0);
+    status
+        .into_iter()
+        .chain(core::iter::once(unpowered.view(true, true, 0)))
+        .chain(messages.map(text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Feeder settings</title>
+<style>
+:root { color-scheme: light dark; --line: #8886; --main: #2f7d4f; }
+* { box-sizing: border-box; }
+body { font: 17px/1.45 system-ui, sans-serif; max-width: 26rem; margin: 0 auto; padding: 1.5rem 1rem; }
+h1 { font-size: 1.4rem; margin: 0 0 1rem; }
+h2 { font-size: 1.1rem; margin: 1.6rem 0 .8rem; }
+button, input { font: inherit; width: 100%; padding: .8rem; border: 1px solid var(--line); border-radius: .5rem; background: transparent; color: inherit; }
+button { cursor: pointer; background: var(--main); border-color: var(--main); color: #fff; margin-top: 1rem; }
+label { display: block; margin-bottom: 1rem; }
+label input { margin-top: .3rem; }
+label.check { display: flex; gap: .6rem; align-items: center; margin-bottom: .6rem; }
+label.check input { width: auto; margin: 0; }
+.note { opacity: .75; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Feeder settings</h1>
+<p><a href="/">Status</a></p>
+
+<form id="form">
+  <h2>Printer</h2>
+  <p class="note">Printer link: <span id="link">…</span></p>
+  <label>Host name or IP address<input name="host" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" pattern="[A-Za-z0-9.\-]*"></label>
+  <label>Port<input name="port" type="number" min="1" max="65535" placeholder="7125"></label>
+  <label>API key (only if your printer asks for one)<input name="key" type="password" autocomplete="off" maxlength="64" pattern="[A-Za-z0-9]*"></label>
+  <label class="check" id="drop" hidden><input type="checkbox" name="remove_key" value="1"> Remove the saved key</label>
+
+  <h2>When the spool runs out</h2>
+  <label class="check"><input type="radio" name="spool" value="once" checked> Pause the print at once</label>
+  <label class="check"><input type="radio" name="spool" value="after"> Pause after this length</label>
+  <label>Length in mm<input name="length" type="number" min="1" max="2000"></label>
+  <p class="note">The length must be shorter than your tube, or the print runs out of filament.</p>
+
+  <button>Save</button>
+  <p id="result" role="status"></p>
+</form>
+
+<script>
+const $ = id => document.getElementById(id);
+const form = $("form");
+const fields = form.elements;
+
+async function read() {
+  return (await fetch("/settings.json", { signal: AbortSignal.timeout(5000) })).json();
+}
+
+function show(settings) {
+  fields.host.value = settings.host;
+  fields.port.value = settings.port;
+  fields.key.value = "";
+  fields.key.placeholder = settings.has_key ? "saved" : "";
+  fields.remove_key.checked = false;
+  $("drop").hidden = !settings.has_key;
+  fields.spool.value = settings.spool;
+  fields.length.value = settings.length || "";
+}
+
+async function refresh() {
+  try {
+    $("link").textContent = (await read()).link;
+  } catch {
+    $("link").textContent = "the feeder does not answer";
+  }
+  setTimeout(refresh, 2000);
+}
+
+form.onsubmit = async event => {
+  event.preventDefault();
+  $("result").textContent = "Saving…";
+  try {
+    const body = new URLSearchParams(new FormData(form));
+    const answer = await fetch("/settings", { method: "POST", body, signal: AbortSignal.timeout(5000) });
+    if (answer.ok) show(await read());
+    $("result").textContent = answer.ok ? "Saved"
+      : answer.status === 409 ? "Try again in a moment"
+      : answer.status === 400 ? "Please check the fields" : "Not saved";
+  } catch {
+    $("result").textContent = "The feeder does not answer";
+  }
+};
+
+read().then(show).catch(() => {}).finally(refresh);
+</script>
+</body>
+</html>

@@ -18,9 +18,15 @@ No camera? Tap Load to show the name, password and address as text.
 
 **Change it later:** take the filament out and hold Load for three seconds.
 
+**Settings**
+
+The status page links to the settings: your printer's address, and what happens to a print when the
+spool runs out.
+
 **Good to know**
 
 - The feeder can use 2.4 GHz Wi-Fi only.
-- Everyone in your network can see the status. Nobody can control the feeder there.
+- Everyone in your network can see the status and change the settings. There is no login. Nobody can
+  move filament from there.
 - Your Wi-Fi password is stored on the feeder without encryption. Someone who has the feeder and a USB
-  cable can read it.
+  cable can read it. The same goes for the printer's API key, if you enter one.

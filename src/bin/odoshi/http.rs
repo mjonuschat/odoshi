@@ -1,6 +1,6 @@
 //! The network stacks, the web servers, and what phones need in the feeder's own Wi-Fi.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::fmt::{self, Display, Formatter};
 use core::net::Ipv4Addr;
 
@@ -10,8 +10,10 @@ use embassy_time::{Duration, Timer, with_timeout};
 use esp_radio::wifi::Interface;
 use leasehund::DhcpServer;
 use odoshi::code::PAGE_URL;
+use odoshi::settings::settings_json;
 use odoshi::web::{
-    MAX_FORM, Network, SETUP_PAGE, STATUS_PAGE, networks_json, setup_json, status_json,
+    MAX_FORM, Network, SETTINGS_PAGE, SETUP_PAGE, STATUS_PAGE, networks_json, setup_json,
+    status_json,
 };
 use picoserve::request::{Path, Request};
 use picoserve::response::{Content, IntoResponse, Redirect, Response, ResponseWriter, StatusCode};
@@ -19,7 +21,8 @@ use picoserve::routing::{PathRouterService, get, post};
 use picoserve::{ResponseSent, Router, Timeouts};
 use static_cell::StaticCell;
 
-use crate::{motor, wifi};
+use crate::saved::SettingsError;
+use crate::{motor, printer, saved, wifi};
 
 /// The feeder's address in its own Wi-Fi.
 const ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 33, 1);
@@ -144,7 +147,7 @@ pub async fn setup_server(stack: Stack<'static>) {
     serve(&app, stack).await;
 }
 
-/// Serves the status. For the home network.
+/// Serves the status and the settings. For the home network.
 #[embassy_executor::task(pool_size = SERVERS)]
 pub async fn status_server(stack: Stack<'static>) {
     let app = Router::new()
@@ -154,6 +157,19 @@ pub async fn status_server(stack: Stack<'static>) {
             get(async || {
                 let status = motor::STATUS.lock(|status: &RefCell<_>| status.borrow().clone());
                 json(status, |status, out| status_json(status, out))
+            }),
+        )
+        .route(
+            "/settings",
+            get(async || page(SETTINGS_PAGE)).post(async |form: Form| save(&form)),
+        )
+        .route(
+            "/settings.json",
+            get(async || {
+                let link = printer::PRINTER_LINK.lock(Cell::get);
+                json((printer::settings(), link), |(settings, link), out| {
+                    settings_json(settings, *link, out)
+                })
             }),
         );
     serve(&app, stack).await;
@@ -216,6 +232,22 @@ fn join(form: &[u8]) -> impl IntoResponse + use<> {
             StatusCode::OK
         }
         Ok(_) => StatusCode::FORBIDDEN,
+        Err(_) => StatusCode::BAD_REQUEST,
+    };
+    Response::new(status, "")
+}
+
+/// Saves what the settings page sends.
+fn save(form: &[u8]) -> impl IntoResponse + use<> {
+    let status = match printer::settings().apply(form) {
+        Ok(settings) => match saved::save_settings(&settings) {
+            Ok(()) => {
+                printer::use_settings(settings);
+                StatusCode::OK
+            }
+            Err(SettingsError::Moving) => StatusCode::CONFLICT,
+            Err(SettingsError::Failed) => StatusCode::INTERNAL_SERVER_ERROR,
+        },
         Err(_) => StatusCode::BAD_REQUEST,
     };
     Response::new(status, "")

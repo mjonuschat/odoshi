@@ -12,6 +12,9 @@ pub const SETUP_PAGE: &str = include_str!("pages/setup.html");
 /// The page that shows the status. Served in the home network.
 pub const STATUS_PAGE: &str = include_str!("pages/status.html");
 
+/// The page for the settings. Served in the home network.
+pub const SETTINGS_PAGE: &str = include_str!("pages/settings.html");
+
 /// The most bytes a form may have. A longer one cannot be valid.
 pub const MAX_FORM: usize = 512;
 
@@ -255,6 +258,16 @@ mod tests {
             name: Name::try_from(name).unwrap(),
             locked: true,
             signal,
+        }
+    }
+
+    #[test]
+    fn the_settings_page_is_complete() {
+        for field in ["host", "port", "key", "remove_key", "spool", "length"] {
+            assert!(
+                SETTINGS_PAGE.contains(&format!("name=\"{field}\"")),
+                "{field}"
+            );
         }
     }
 

@@ -56,6 +56,9 @@ pub static QUIET: AtomicBool = AtomicBool::new(false);
 /// When the powered motor last made progress, in milliseconds since start, wrapping around.
 pub static PROGRESS_MS: AtomicU32 = AtomicU32::new(0);
 
+/// Until when flash writes have held up everything, in microseconds since start.
+static STALLED_UNTIL_US: Mutex<CriticalSectionRawMutex, Cell<u64>> = Mutex::new(Cell::new(0));
+
 /// Time between two looks at the inputs.
 const CHECK_PERIOD: Duration = Duration::from_millis(1);
 
@@ -450,7 +453,12 @@ fn latest_inputs() -> InputSample {
 }
 
 fn check_freshness() -> Result<(), MoveError> {
-    if inputs_fresh(Instant::now().as_micros(), &latest_inputs()) {
+    let stalled_until_us = STALLED_UNTIL_US.lock(Cell::get);
+    if inputs_fresh(
+        Instant::now().as_micros(),
+        &latest_inputs(),
+        stalled_until_us,
+    ) {
         Ok(())
     } else {
         Err(MoveError::StaleInputs)
@@ -523,6 +531,17 @@ async fn send_bursts(
             .expect("a burst fits into the channel memory");
         last_step = Instant::now();
     }
+}
+
+/// Runs `write`, which stops everything while it writes to flash, so that the motor, which must
+/// not be moving, does not count that as a fault.
+pub fn flash_stall<T>(write: impl FnOnce() -> T) -> T {
+    // Set beforehand, because the feeder can run before this thread does after the write.
+    STALLED_UNTIL_US.lock(|until| until.set(u64::MAX));
+    let result = write();
+    report_progress();
+    STALLED_UNTIL_US.lock(|until| until.set(Instant::now().as_micros()));
+    result
 }
 
 fn report_progress() {

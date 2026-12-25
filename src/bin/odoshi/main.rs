@@ -12,6 +12,7 @@ mod hang;
 mod http;
 mod motor;
 mod output;
+mod printer;
 mod saved;
 mod storage;
 mod wifi;
@@ -139,6 +140,7 @@ async fn main(spawner: Spawner) -> ! {
     flash::init(peripherals.FLASH);
     storage::open().await;
     let saved = saved::load().await;
+    printer::use_settings(saved::load_settings().await);
     #[cfg(feature = "hang-test")]
     hang::choose();
 

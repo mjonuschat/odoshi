@@ -52,9 +52,13 @@ pub enum MoveError {
 }
 
 /// Whether `sample` is recent enough at `now_us` to be trusted while the motor is powered.
-pub fn inputs_fresh(now_us: u64, sample: &InputSample) -> bool {
+///
+/// Writing to flash stops everything, sampling included. So the age counts from the end of the last
+/// write if that is later, and `stalled_until_us` is `u64::MAX` while one is under way.
+pub fn inputs_fresh(now_us: u64, sample: &InputSample, stalled_until_us: u64) -> bool {
+    let since = sample.sampled_us.max(stalled_until_us);
     // Saturating: the sample can be taken just after `now_us` was read.
-    now_us.saturating_sub(sample.sampled_us) <= MAX_SAMPLE_AGE_US
+    now_us.saturating_sub(since) <= MAX_SAMPLE_AGE_US
 }
 
 /// Distance that `steps` cover, rounded to tenths of a millimetre.
@@ -87,9 +91,23 @@ mod tests {
             changed_us: 0,
             settled: [Level::High; Input::COUNT],
         };
-        assert!(inputs_fresh(1_100_000, &sample));
-        assert!(!inputs_fresh(1_100_001, &sample));
-        assert!(inputs_fresh(999_999, &sample));
+        assert!(inputs_fresh(1_100_000, &sample, 0));
+        assert!(!inputs_fresh(1_100_001, &sample, 0));
+        assert!(inputs_fresh(999_999, &sample, 0));
+    }
+
+    #[test]
+    fn a_flash_stall_does_not_count() {
+        let sample = InputSample {
+            sampled_us: 1_000_000,
+            changed_us: 0,
+            settled: [Level::High; Input::COUNT],
+        };
+        // While flash is being written, and just after 400 ms of it.
+        assert!(inputs_fresh(9_000_000, &sample, u64::MAX));
+        assert!(inputs_fresh(1_400_000, &sample, 1_400_000));
+        assert!(inputs_fresh(1_500_000, &sample, 1_400_000));
+        assert!(!inputs_fresh(1_500_001, &sample, 1_400_000));
     }
 
     #[test]

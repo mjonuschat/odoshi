@@ -17,14 +17,17 @@ use esp_hal::rmt::{PulseCode, Rmt, RmtConfig, TxChannel, TxConfig};
 use esp_hal::time::Rate;
 use odoshi::feeder::{Action, Feeder, State, Update};
 use odoshi::input::{Input, Level};
+use odoshi::link::Link;
 use odoshi::motion::{BURST_STEPS, InputSample, MoveError, STEP_PERIOD_US, inputs_fresh};
-use odoshi::report::{Event, EventKind};
+use odoshi::report::{Event, EventKind, WifiEvent};
 use odoshi::screen::{Screen, View};
+use odoshi::setup;
 use odoshi::tmc2209::Register;
+use odoshi::web::Status;
 
 use crate::buzzer::BEEP;
 use crate::driver::Driver;
-use crate::{display, output, storage};
+use crate::{display, output, storage, wifi};
 
 /// The latest input sample. `sampled_us` is 0 until the first real one.
 pub static INPUTS: Mutex<CriticalSectionRawMutex, Cell<InputSample>> =
@@ -32,6 +35,16 @@ pub static INPUTS: Mutex<CriticalSectionRawMutex, Cell<InputSample>> =
         sampled_us: 0,
         changed_us: 0,
         settled: [Level::Low; Input::COUNT],
+    }));
+
+/// What the feeder is doing, for the status page.
+pub static STATUS: Mutex<CriticalSectionRawMutex, RefCell<Status>> =
+    Mutex::new(RefCell::new(Status {
+        state: State::Empty,
+        view: View::Message {
+            title: "odoshi",
+            lines: ["Starting", ""],
+        },
     }));
 
 /// Whether the motor is powered.
@@ -131,6 +144,8 @@ async fn check_power(watcher: &FeederWatcher, driver: &mut Driver) -> Infallible
 /// An update that is still to be reported.
 struct Pending {
     now_ms: u64,
+    /// Whether the display was on before it.
+    awake: bool,
     update: Update,
 }
 
@@ -148,7 +163,7 @@ struct FeederWatcher {
     feeder: RefCell<Feeder>,
     screen: RefCell<Screen>,
     /// What the display was last told to show.
-    shown: RefCell<Option<View>>,
+    shown: RefCell<Option<(View, Link)>>,
     /// The sample of the last update.
     seen: Cell<InputSample>,
 }
@@ -214,7 +229,11 @@ impl FeederWatcher {
         let now_ms = now_ms();
         let awake = self.screen.borrow().awake(now_ms);
         let update = self.feeder.borrow_mut().update(now_ms, &sample, awake);
-        let pending = Pending { now_ms, update };
+        let pending = Pending {
+            now_ms,
+            awake,
+            update,
+        };
         if self.action() != Action::Off {
             self.report(&pending);
             return None;
@@ -232,6 +251,7 @@ impl FeederWatcher {
     /// Ends what the feeder was doing because of `error`. The motor must already be off.
     fn fail(&self, error: MoveError) {
         let now_ms = now_ms();
+        let awake = self.screen.borrow().awake(now_ms);
         let update = self
             .feeder
             .borrow_mut()
@@ -239,7 +259,11 @@ impl FeederWatcher {
         if matches!(error, MoveError::NotAnswering | MoveError::Restarted) {
             self.screen.borrow_mut().power_lost(now_ms);
         }
-        self.report(&Pending { now_ms, update });
+        self.report(&Pending {
+            now_ms,
+            awake,
+            update,
+        });
     }
 
     /// Records whether the driver answered, which it does only with 24 V.
@@ -253,7 +277,11 @@ impl FeederWatcher {
     /// Reports an update and passes it on to the display. If the motor is to be off, it must
     /// already be off.
     fn report(&self, pending: &Pending) {
-        let Pending { now_ms, update } = pending;
+        let Pending {
+            now_ms,
+            awake,
+            update,
+        } = pending;
         for &note in &update.notes {
             emit_now(EventKind::Feeder(note));
             if note.beeps() {
@@ -263,17 +291,49 @@ impl FeederWatcher {
         let feeder = self.feeder.borrow();
         QUIET.store(feeder.state() == State::Automatic, Ordering::Relaxed);
 
-        let mut screen = self.screen.borrow_mut();
-        screen.update(*now_ms, feeder.state(), update, None, 0);
         let filament = |input: Input| self.seen.get().settled[input as usize] == Level::High;
-        let view = screen.awake(*now_ms).then(|| {
-            let (inlet, gear) = (filament(Input::Inlet1), filament(Input::Inlet2));
-            screen.view(inlet, gear, feeder.buffer())
+        let pressed = |button: Input| !filament(button);
+        let inputs = setup::Inputs {
+            state: feeder.state(),
+            filament: filament(Input::Inlet1),
+            load: pressed(Input::Load),
+            retract: pressed(Input::Retract),
+            awake: *awake,
+            phones: wifi::PHONES.load(Ordering::Relaxed),
+        };
+        let (was_open, is_open, setup_view) = wifi::SETUP.lock(|setup| {
+            let mut setup = setup.borrow_mut();
+            let was_open = setup.is_open();
+            setup.update(*now_ms, &inputs);
+            (was_open, setup.is_open(), setup.view())
+        });
+        if is_open != was_open {
+            wifi::emit(match is_open {
+                true => WifiEvent::SetupOpen,
+                false => WifiEvent::SetupClosed,
+            });
+        }
+
+        let mut screen = self.screen.borrow_mut();
+        screen.update(*now_ms, feeder.state(), update, setup_view, inputs.phones);
+        let awake = screen.awake(*now_ms);
+        // The feeder's own Wi-Fi goes off together with the display.
+        wifi::HOTSPOT_WANTED.store(is_open && awake, Ordering::Relaxed);
+
+        let status = Status {
+            state: feeder.state(),
+            view: screen.view(inputs.filament, filament(Input::Inlet2), feeder.buffer()),
+        };
+        let show = awake.then(|| (status.view.clone(), wifi::LINK.lock(Cell::get)));
+        STATUS.lock(|shared| {
+            if *shared.borrow() != status {
+                shared.replace(status);
+            }
         });
         let mut shown = self.shown.borrow_mut();
-        if *shown != view {
-            *shown = view.clone();
-            display::SHOW.signal(view);
+        if *shown != show {
+            shown.clone_from(&show);
+            display::SHOW.signal(show);
         }
     }
 }

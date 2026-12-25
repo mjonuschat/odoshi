@@ -6,25 +6,25 @@ use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
-use esp_hal::Blocking;
-use esp_hal::flash::{self, Flash};
-use esp_hal::peripherals::FLASH;
 use odoshi::START_LINE;
-use odoshi::flash_log::{FlashLog, LogFlash};
-use odoshi::report::{LINE_CAPACITY, Line, format_dropped, format_line};
+use odoshi::flash_log::FlashLog;
+use odoshi::report::{Line, format_dropped, format_line};
 
+use crate::flash::{FlashError, Region};
 use crate::output::STORAGE_QUEUE;
 
-/// Where the log starts in flash: the `spiffs` partition.
 const LOG_START: u32 = 0x91_0000;
-
 const LOG_SIZE: u32 = 0x10_0000;
 
-/// Words in the largest access: a record with a full line behind its header.
-const MAX_WORDS: usize = 1 + LINE_CAPACITY / 4;
+/// The first byte behind the log.
+pub const LOG_END: u32 = LOG_START + LOG_SIZE;
+
+/// The start of the `spiffs` partition.
+// SAFETY: the partition is never mapped as code or data.
+const LOG_REGION: Region = unsafe { Region::new(LOG_START, LOG_SIZE) };
 
 /// The stored log, or `None` if it could not be opened. Whoever holds the lock has flash to itself.
-pub static LOG: Mutex<CriticalSectionRawMutex, Option<FlashLog<LogRegion>>> = Mutex::new(None);
+pub static LOG: Mutex<CriticalSectionRawMutex, Option<FlashLog<Region>>> = Mutex::new(None);
 
 /// Raised at the first flash error.
 pub static LOG_ERROR: Signal<CriticalSectionRawMutex, ()> = Signal::new();
@@ -39,44 +39,14 @@ static EARLIER_RUNS_END: AtomicU32 = AtomicU32::new(0);
 /// Events written or discarded since start, wrapping around.
 static FINISHED: AtomicU32 = AtomicU32::new(0);
 
-/// The part of flash that holds the log.
-pub struct LogRegion(Flash<'static, Blocking>);
-
-impl LogFlash for LogRegion {
-    type Error = flash::Error;
-
-    fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
-        let mut words = [0; MAX_WORDS];
-        let words = &mut words[..bytes.len() / 4];
-        self.0.read(LOG_START + offset, words)?;
-        for (bytes, word) in bytes.as_chunks_mut().0.iter_mut().zip(words) {
-            *bytes = word.to_ne_bytes();
-        }
-        Ok(())
-    }
-
-    fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
-        let mut words = [0; MAX_WORDS];
-        let words = &mut words[..bytes.len() / 4];
-        for (word, bytes) in words.iter_mut().zip(bytes.as_chunks().0) {
-            *word = u32::from_ne_bytes(*bytes);
-        }
-        // SAFETY: the log stays within its own partition, which is never mapped as code or data.
-        unsafe { self.0.write(LOG_START + offset, words) }
-    }
-}
-
 /// Opens the log. Call it once, before the tasks are spawned.
-pub async fn open(flash: FLASH<'static>) {
-    let log = Flash::new(flash, flash::Config::default())
-        .ok()
-        .and_then(|flash| FlashLog::open(LogRegion(flash), LOG_SIZE).ok());
-    match log {
-        Some(log) => {
+pub async fn open() {
+    match FlashLog::open(LOG_REGION, LOG_SIZE) {
+        Ok(log) => {
             EARLIER_RUNS_END.store(log.end(), Ordering::Relaxed);
             *LOG.lock().await = Some(log);
         }
-        None => report_failure(),
+        Err(FlashError) => report_failure(),
     }
 }
 

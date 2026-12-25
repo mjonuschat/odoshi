@@ -1,7 +1,7 @@
 [alias]
-fw-build = "build --release --features firmware --bin odoshi --target xtensa-esp32s3-none-elf -Zbuild-std=core"
-fw-clippy = "clippy --release --features firmware --bin odoshi --target xtensa-esp32s3-none-elf -Zbuild-std=core -- -D warnings"
-fw-run = "run --release --features firmware --bin odoshi --target xtensa-esp32s3-none-elf -Zbuild-std=core"
+fw-build = "build --release --features firmware --bin odoshi --target xtensa-esp32s3-none-elf -Zbuild-std=core,alloc"
+fw-clippy = "clippy --release --features firmware --bin odoshi --target xtensa-esp32s3-none-elf -Zbuild-std=core,alloc -- -D warnings"
+fw-run = "run --release --features firmware --bin odoshi --target xtensa-esp32s3-none-elf -Zbuild-std=core,alloc"
 
 [target.xtensa-esp32s3-none-elf]
 runner = "espflash flash --chip esp32s3 --flash-size 16mb --partition-table partitions.csv --target-app-partition app0 --erase-parts otadata --monitor"

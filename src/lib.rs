@@ -18,4 +18,4 @@ pub mod watcher;
 pub mod web;
 
 /// First line sent after start-up.
-pub const START_LINE: &str = concat!("odoshi ", env!("CARGO_PKG_VERSION"), " screen\r\n");
+pub const START_LINE: &str = concat!("odoshi ", env!("CARGO_PKG_VERSION"), " wi-fi\r\n");

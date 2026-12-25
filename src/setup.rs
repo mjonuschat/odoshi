@@ -109,7 +109,7 @@ pub struct Setup {
 
 impl Setup {
     /// Starts open or closed.
-    pub fn new(open: bool) -> Setup {
+    pub const fn new(open: bool) -> Setup {
         Setup {
             available: true,
             open,

@@ -1,17 +1,57 @@
 //! Events and their text form on the serial port.
 
 use core::fmt::{self, Display, Formatter, Write};
+use core::net::Ipv4Addr;
 
 use crate::feeder::{Note, Problem, State};
 use crate::hub::HubReading;
 use crate::input::{Input, Level};
 use crate::motion::{MoveError, tenths_of_mm};
+use crate::setup::JoinError;
 
 /// Bytes a serial line can hold, enough for the longest snapshot.
 pub const LINE_CAPACITY: usize = 256;
 
 /// One line of serial output.
 pub type Line = heapless::String<LINE_CAPACITY>;
+
+/// A change of the connection or of Wi-Fi setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WifiEvent {
+    /// The radio did not start, so there is no Wi-Fi.
+    NoRadio,
+    /// A new network is being tried.
+    Trying,
+    /// Joined, with this address.
+    Online(Ipv4Addr),
+    /// The connection is gone.
+    Lost,
+    /// Joining did not work.
+    Failed(JoinError),
+    /// A network worked but could not be saved.
+    NotSaved,
+    /// Setup has opened.
+    SetupOpen,
+    /// Setup has closed.
+    SetupClosed,
+}
+
+impl Display for WifiEvent {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            WifiEvent::NoRadio => "does not start",
+            WifiEvent::Trying => "trying a new network",
+            WifiEvent::Online(address) => return write!(f, "online {address}"),
+            WifiEvent::Lost => "lost",
+            WifiEvent::Failed(JoinError::WrongPassword) => "failed: wrong password",
+            WifiEvent::Failed(JoinError::NotFound) => "failed: network not found",
+            WifiEvent::Failed(JoinError::NoConnection) => "failed: no connection",
+            WifiEvent::NotSaved => "not saved",
+            WifiEvent::SetupOpen => "setup open",
+            WifiEvent::SetupClosed => "setup closed",
+        })
+    }
+}
 
 /// Something to report, stamped with the time it was detected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +67,8 @@ pub struct Event {
 pub enum EventKind {
     /// An input settled at a new level.
     Changed(Input, Level),
+    /// Something changed about Wi-Fi.
+    Wifi(WifiEvent),
     /// A new hub reading.
     Hub(HubReading),
     /// The state of every input and the hub.
@@ -78,6 +120,7 @@ impl Display for Event {
                     None => Ok(()),
                 }
             }
+            EventKind::Wifi(event) => write!(f, "wi-fi {event}"),
             EventKind::Hub(hub) => write!(
                 f,
                 "hub {}mV raw={} ({})",
@@ -252,7 +295,7 @@ mod tests {
             "[   13.020] hub 1650mV raw=2047 (main)\r\n"
         );
         assert_eq!(format_dropped(3), "dropped 3 events\r\n");
-        assert_eq!(crate::START_LINE, "odoshi 0.4.0 screen\r\n");
+        assert_eq!(crate::START_LINE, "odoshi 0.5.0 wi-fi\r\n");
     }
 
     #[test]
@@ -365,5 +408,19 @@ mod tests {
         ] {
             assert_eq!(line(kind), format!("[   12.345] {text}\r\n").as_str());
         }
+    }
+
+    #[test]
+    fn wifi_lines_name_the_change() {
+        let line = |event| {
+            format_line(&Event {
+                at_ms: 1_000,
+                kind: EventKind::Wifi(event),
+            })
+        };
+        let online = WifiEvent::Online(Ipv4Addr::new(192, 168, 1, 42));
+        assert_eq!(line(online), "[    1.000] wi-fi online 192.168.1.42\r\n");
+        let failed = WifiEvent::Failed(JoinError::WrongPassword);
+        assert_eq!(line(failed), "[    1.000] wi-fi failed: wrong password\r\n");
     }
 }

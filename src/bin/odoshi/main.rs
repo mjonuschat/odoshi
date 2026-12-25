@@ -6,38 +6,51 @@
 mod buzzer;
 mod display;
 mod driver;
+mod flash;
 #[cfg(feature = "hang-test")]
 mod hang;
+mod http;
 mod motor;
 mod output;
+mod saved;
 mod storage;
+mod wifi;
 
 use core::sync::atomic::Ordering;
 
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Ticker};
 use esp_backtrace as _;
+use esp_bootloader_esp_idf::RECLAIMED_MEMORY_SIZE;
 use esp_hal::analog::adc::{Adc, AdcConfig, Attenuation};
 use esp_hal::clock::CpuClock;
 use esp_hal::efuse::base_mac_address;
 use esp_hal::gpio::{Input, InputConfig, Level as PinLevel, Output, OutputConfig, Pull};
-use esp_hal::peripherals::{ADC1, GPIO, RNG};
+use esp_hal::peripherals::{ADC1, GPIO, RNG, WIFI};
 use esp_hal::ram;
-use esp_hal::rng::{Trng, TrngSource};
+use esp_hal::rng::{Rng, Trng, TrngSource};
 use esp_hal::rtc_cntl::SocResetReason;
 use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::system::reset_reason;
 use esp_hal::time::Rate;
 use esp_hal::timer::timg::{MwdtStage, TimerGroup};
 use esp_hal::uart::{Config as UartConfig, RxConfig, Uart, UartTx};
+use esp_radio::wifi::{ControllerConfig, Interface, PowerSaveMode, WifiController};
+use esp_rtos::CurrentThreadHandle;
+use esp_rtos::embassy::Executor;
+use esp_rtos::thread::{Stack, ThreadSpawner};
 use odoshi::code::{Codes, Hotspot};
 use odoshi::input::{Input as FeederInput, Level};
 use odoshi::motion::{InputSample, watchdog_may_feed};
-use odoshi::report::{Event, EventKind, RestartReason};
+use odoshi::report::{Event, EventKind, RestartReason, WifiEvent};
+use odoshi::setup::Setup;
 use odoshi::watcher::Watcher;
+use odoshi::web::Network;
+use static_cell::{ConstStaticCell, StaticCell};
 
 use crate::display::Panel;
 use crate::driver::Driver;
+use crate::wifi::Radio;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -49,6 +62,13 @@ const TICKS_PER_HUB_SAMPLE: u8 = 10;
 const WATCHDOG_TIMEOUT: esp_hal::time::Duration = esp_hal::time::Duration::from_secs(1);
 
 const MOTOR_ENABLE_PIN: u32 = 20;
+
+/// Above the threads of the radio, which use up to 23.
+const FEEDER_PRIORITY: usize = 24;
+
+const BACKGROUND_PRIORITY: usize = 1;
+
+const BACKGROUND_STACK: usize = 24 * 1024;
 
 /// What [`PANIC_MARKER`] holds after a panic. An unlikely value, because the memory can start out
 /// with random content.
@@ -116,7 +136,9 @@ async fn main(spawner: Spawner) -> ! {
         at_ms: Instant::now().as_millis(),
         kind: EventKind::Started(restart_reason),
     });
-    storage::open(peripherals.FLASH).await;
+    flash::init(peripherals.FLASH);
+    storage::open().await;
+    let saved = saved::load().await;
     #[cfg(feature = "hang-test")]
     hang::choose();
 
@@ -133,6 +155,8 @@ async fn main(spawner: Spawner) -> ! {
         Input::new(peripherals.GPIO13, pull_up),
     ];
 
+    let open_setup = saved.is_none() && restart_reason == RestartReason::PowerOn;
+    wifi::SETUP.lock(|setup| setup.replace(Setup::new(open_setup)));
     let hotspot = new_hotspot(peripherals.RNG, peripherals.ADC1.reborrow());
 
     let mut adc_config = AdcConfig::new();
@@ -161,17 +185,6 @@ async fn main(spawner: Spawner) -> ! {
     .expect("10 MHz is a valid SPI setting")
     .with_sck(peripherals.GPIO19)
     .with_mosi(peripherals.GPIO8);
-    spawner.spawn(
-        display::display_task(
-            Panel {
-                spi,
-                select: Output::new(peripherals.GPIO17, PinLevel::High, OutputConfig::default()),
-                data: Output::new(peripherals.GPIO18, PinLevel::Low, OutputConfig::default()),
-            },
-            Codes::new(hotspot),
-        )
-        .expect("the display task is spawned only once"),
-    );
 
     let driver_uart = Uart::new(
         peripherals.UART1,
@@ -199,6 +212,19 @@ async fn main(spawner: Spawner) -> ! {
         )
         .expect("the motor task is spawned only once"),
     );
+
+    let panel = Panel {
+        spi,
+        select: Output::new(peripherals.GPIO17, PinLevel::High, OutputConfig::default()),
+        data: Output::new(peripherals.GPIO18, PinLevel::Low, OutputConfig::default()),
+    };
+    let wifi = peripherals.WIFI;
+    start_background(move |spawner| {
+        let codes = Codes::new(hotspot.clone());
+        let display = display::display_task(panel, codes);
+        spawner.spawn(display.expect("the display task is spawned only once"));
+        start_wifi(spawner, wifi, hotspot, saved);
+    });
 
     let mut watcher = Watcher::new(read_levels(&inputs));
     let mut settled = watcher.levels();
@@ -276,6 +302,55 @@ async fn main(spawner: Spawner) -> ! {
             resync_due = false;
         }
     }
+}
+
+/// Runs the tasks that `init` spawns in a thread of their own. Everything else can interrupt them at
+/// any time, so that neither requests from the network nor drawing hold up the feeder.
+fn start_background(init: impl FnOnce(Spawner) + Send + 'static) {
+    static STACK: ConstStaticCell<Stack<BACKGROUND_STACK>> = ConstStaticCell::new(Stack::new());
+    static EXECUTOR: StaticCell<Executor> = StaticCell::new();
+
+    CurrentThreadHandle::get().set_priority(FEEDER_PRIORITY);
+    ThreadSpawner::from_static(STACK.take())
+        .with_name("background")
+        .with_priority(BACKGROUND_PRIORITY)
+        .spawn(|| EXECUTOR.init(Executor::new()).run(init))
+        .detach();
+}
+
+/// Starts the radio and everything that uses it. Without a radio, the feeder works as usual.
+fn start_wifi(spawner: Spawner, wifi: WIFI<'static>, hotspot: Hotspot, saved: Option<Network>) {
+    // Used by the radio only, which needs more than the memory left over from the bootloader.
+    esp_alloc::heap_allocator!(#[ram(reclaimed)] size: RECLAIMED_MEMORY_SIZE);
+    esp_alloc::heap_allocator!(size: 64 * 1024);
+
+    let controller = WifiController::new(wifi, ControllerConfig::default());
+    let Ok(mut controller) = controller else {
+        wifi::SETUP.lock(|setup| setup.borrow_mut().disable());
+        return wifi::emit(WifiEvent::NoRadio);
+    };
+    // Saving power would make the pages slow. It works without, so a failure does not matter.
+    let _ = controller.set_power_saving(PowerSaveMode::None);
+
+    let seed = || {
+        let rng = Rng::new();
+        u64::from(rng.random()) << 32 | u64::from(rng.random())
+    };
+    let (home, home_runner) = http::home(Interface::station(), seed());
+    let (own, own_runner) = http::own(Interface::access_point(), seed());
+
+    const ONCE: &str = "every network task is spawned as often as it may be";
+    spawner.spawn(http::stack_task(home_runner).expect(ONCE));
+    spawner.spawn(http::stack_task(own_runner).expect(ONCE));
+    for _ in 0..http::SERVERS {
+        spawner.spawn(http::status_server(home).expect(ONCE));
+        spawner.spawn(http::setup_server(own).expect(ONCE));
+    }
+    spawner.spawn(http::dhcp_task(own).expect(ONCE));
+    spawner.spawn(http::dns_task(own).expect(ONCE));
+    spawner.spawn(wifi::phones_task().expect(ONCE));
+    let radio = Radio::new(controller, home, hotspot, saved);
+    spawner.spawn(wifi::wifi_task(radio).expect(ONCE));
 }
 
 /// Makes the feeder's own Wi-Fi with a new password.

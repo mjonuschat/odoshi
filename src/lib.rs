@@ -9,6 +9,7 @@ pub mod flash_log;
 pub mod hub;
 pub mod input;
 pub mod link;
+pub mod moonraker;
 pub mod motion;
 pub mod report;
 pub mod screen;

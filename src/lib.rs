@@ -12,6 +12,7 @@ pub mod link;
 pub mod motion;
 pub mod report;
 pub mod screen;
+pub mod settings;
 pub mod setup;
 pub mod tmc2209;
 pub mod watcher;

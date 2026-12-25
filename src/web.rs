@@ -87,11 +87,11 @@ impl Debug for Network {
     }
 }
 
-/// A decoded field. The longest valid one has 63 bytes.
-type Decoded = heapless::Vec<u8, 64>;
+/// A decoded field. The longest valid one has 64 bytes.
+pub(crate) type Decoded = heapless::Vec<u8, 64>;
 type String = heapless::String<64>;
 
-fn decode(value: &[u8]) -> Result<Decoded, BadInput> {
+pub(crate) fn decode(value: &[u8]) -> Result<Decoded, BadInput> {
     let mut decoded = Decoded::new();
     let mut bytes = value.iter();
     let digit = |byte: Option<&u8>| char::from(*byte?).to_digit(16);
@@ -224,7 +224,7 @@ pub fn setup_json(view: Option<&SetupView>, out: &mut impl Write) -> fmt::Result
 }
 
 /// Writes `text` as a JSON string that is harmless even inside HTML.
-fn string(text: &str, out: &mut impl Write) -> fmt::Result {
+pub(crate) fn string(text: &str, out: &mut impl Write) -> fmt::Result {
     out.write_char('"')?;
     for c in text.chars() {
         match c {

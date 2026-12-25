@@ -19,15 +19,18 @@ use embassy_time::{Duration, Instant, Ticker};
 use esp_backtrace as _;
 use esp_hal::analog::adc::{Adc, AdcConfig, Attenuation};
 use esp_hal::clock::CpuClock;
+use esp_hal::efuse::base_mac_address;
 use esp_hal::gpio::{Input, InputConfig, Level as PinLevel, Output, OutputConfig, Pull};
-use esp_hal::peripherals::GPIO;
+use esp_hal::peripherals::{ADC1, GPIO, RNG};
 use esp_hal::ram;
+use esp_hal::rng::{Trng, TrngSource};
 use esp_hal::rtc_cntl::SocResetReason;
 use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::system::reset_reason;
 use esp_hal::time::Rate;
 use esp_hal::timer::timg::{MwdtStage, TimerGroup};
 use esp_hal::uart::{Config as UartConfig, RxConfig, Uart, UartTx};
+use odoshi::code::{Codes, Hotspot};
 use odoshi::input::{Input as FeederInput, Level};
 use odoshi::motion::{InputSample, watchdog_may_feed};
 use odoshi::report::{Event, EventKind, RestartReason};
@@ -97,7 +100,7 @@ fn take_restart_reason() -> RestartReason {
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
-    let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    let mut peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
 
     // Motor enable is active low, so it goes high before anything else.
     let motor_enable = Output::new(peripherals.GPIO20, PinLevel::High, OutputConfig::default());
@@ -130,6 +133,8 @@ async fn main(spawner: Spawner) -> ! {
         Input::new(peripherals.GPIO13, pull_up),
     ];
 
+    let hotspot = new_hotspot(peripherals.RNG, peripherals.ADC1.reborrow());
+
     let mut adc_config = AdcConfig::new();
     let mut hub_pin = adc_config.enable_pin(peripherals.GPIO4, Attenuation::_11dB);
     let mut adc = Adc::new(peripherals.ADC1, adc_config).expect("the ADC configuration is valid");
@@ -157,11 +162,14 @@ async fn main(spawner: Spawner) -> ! {
     .with_sck(peripherals.GPIO19)
     .with_mosi(peripherals.GPIO8);
     spawner.spawn(
-        display::display_task(Panel {
-            spi,
-            select: Output::new(peripherals.GPIO17, PinLevel::High, OutputConfig::default()),
-            data: Output::new(peripherals.GPIO18, PinLevel::Low, OutputConfig::default()),
-        })
+        display::display_task(
+            Panel {
+                spi,
+                select: Output::new(peripherals.GPIO17, PinLevel::High, OutputConfig::default()),
+                data: Output::new(peripherals.GPIO18, PinLevel::Low, OutputConfig::default()),
+            },
+            Codes::new(hotspot),
+        )
         .expect("the display task is spawned only once"),
     );
 
@@ -268,6 +276,21 @@ async fn main(spawner: Spawner) -> ! {
             resync_due = false;
         }
     }
+}
+
+/// Makes the feeder's own Wi-Fi with a new password.
+fn new_hotspot(rng: RNG<'static>, adc: ADC1<'_>) -> Hotspot {
+    // Without a source of noise, the numbers could be guessed. The ADC is free again afterwards.
+    let source = TrngSource::new(rng, adc);
+    let mut random = [0; 10];
+    let trng = Trng::try_new().expect("the source of noise is on");
+    trng.read(&mut random);
+    drop(trng);
+    drop(source);
+
+    let mac = base_mac_address();
+    let mac = mac.as_bytes().try_into().expect("the address has 6 bytes");
+    Hotspot::new(mac, random)
 }
 
 fn is_buffer_change(event: &Event) -> bool {

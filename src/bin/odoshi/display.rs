@@ -6,6 +6,7 @@ use embassy_sync::signal::Signal;
 use esp_hal::Blocking;
 use esp_hal::gpio::Output;
 use esp_hal::spi::master::Spi;
+use odoshi::code::Codes;
 use odoshi::draw::{Frame, PAGES, PARTS, draw_part, draw_start};
 use odoshi::screen::View;
 
@@ -79,9 +80,9 @@ impl Panel {
     }
 }
 
-/// Serves [`SHOW`]. Yields often, because feeding comes first.
+/// Serves [`SHOW`]. Yields often, because feeding comes first. `codes` are for Wi-Fi setup.
 #[embassy_executor::task]
-pub async fn display_task(mut panel: Panel) {
+pub async fn display_task(mut panel: Panel, codes: Codes) {
     panel.command(&SETUP);
     let mut frame = Frame::new();
     let mut sent = None;
@@ -97,7 +98,7 @@ pub async fn display_task(mut panel: Panel) {
             continue;
         };
         for part in 0..PARTS {
-            let Ok(()) = draw_part(&mut frame, &view, NETWORK, part);
+            let Ok(()) = draw_part(&mut frame, &view, &codes, NETWORK, part);
             yield_now().await;
         }
         panel.show(&frame, &mut sent).await;

@@ -8,9 +8,11 @@ pub mod feeder;
 pub mod flash_log;
 pub mod hub;
 pub mod input;
+pub mod link;
 pub mod motion;
 pub mod report;
 pub mod screen;
+pub mod setup;
 pub mod tmc2209;
 pub mod watcher;
 

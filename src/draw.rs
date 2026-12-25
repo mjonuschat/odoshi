@@ -1,18 +1,21 @@
 //! Draws a [`View`] into an image of 128 by 64 pixels.
 
 use core::convert::Infallible;
+use core::fmt::Write;
 
 use embedded_graphics::Pixel;
 use embedded_graphics::mono_font::MonoTextStyle;
-use embedded_graphics::mono_font::ascii::{FONT_5X8, FONT_6X13, FONT_10X20};
+use embedded_graphics::mono_font::ascii::{FONT_5X8, FONT_10X20};
+use embedded_graphics::mono_font::iso_8859_1::FONT_6X13;
 use embedded_graphics::pixelcolor::BinaryColor;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Circle, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::{Baseline, Text};
 
-use crate::code::Code;
+use crate::code::{Code, Codes, PAGE_URL};
 use crate::feeder::PULSES_PER_FILL;
 use crate::screen::View;
+use crate::setup::{JoinError, SetupView};
 
 /// Width of the display in pixels.
 pub const WIDTH: usize = 128;
@@ -115,34 +118,103 @@ impl DrawTarget for Frame {
     }
 }
 
-/// Draws the part `part` of `view`, with `network` as the last line, over whatever was there.
+/// Draws the part `part` of `view` over whatever was there. `network` is the last line, except
+/// during Wi-Fi setup, which shows the `codes` instead.
 ///
 /// Drawing in parts lets the firmware run other tasks in between.
-pub fn draw_part<D>(target: &mut D, view: &View, network: &str, part: usize) -> Result<(), D::Error>
+pub fn draw_part<D>(
+    target: &mut D,
+    view: &View,
+    codes: &Codes,
+    network: &str,
+    part: usize,
+) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = BinaryColor>,
 {
+    match view {
+        View::Setup(SetupView::JoinCode) => {
+            return draw_code(target, &codes.join, JOIN_LINES, part);
+        }
+        View::Setup(SetupView::PageCode) => {
+            return draw_code(target, &codes.page, PAGE_LINES, part);
+        }
+        _ => {}
+    }
+
     let top = EDGES[part];
     let height = (EDGES[part + 1] - top) as u32;
     Rectangle::new(Point::new(0, top), Size::new(WIDTH as u32, height))
         .into_styled(PrimitiveStyle::with_fill(BinaryColor::Off))
         .draw(target)?;
 
-    match (part, *view) {
+    match (part, view) {
+        (_, View::Setup(setup)) => setup_text(target, setup, codes, part),
         (0, View::Status { title, .. } | View::Message { title, .. }) => large(target, title),
         (1, View::Status { inlet, gear, .. }) => {
-            dot(target, "Inlet", 0, top, inlet)?;
-            dot(target, "Gear", 66, top, gear)
+            dot(target, "Inlet", 0, top, *inlet)?;
+            dot(target, "Gear", 66, top, *gear)
         }
-        (2, View::Status { buffer, .. }) => bar(target, top, i32::from(buffer)),
+        (2, View::Status { buffer, .. }) => bar(target, top, i32::from(*buffer)),
         (1 | 2, View::Message { lines, .. }) => small(target, lines[part - 1], 0, top),
         _ => small(target, network, 0, top),
     }
 }
 
+/// Draws the part `part` of a setup screen without a code.
+fn setup_text<D>(
+    target: &mut D,
+    setup: &SetupView,
+    codes: &Codes,
+    part: usize,
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = BinaryColor>,
+{
+    /// Characters of the small font that fit beside each other.
+    const COLUMNS: usize = 21;
+
+    let mut text = heapless::String::<COLUMNS>::new();
+    // Cannot fail where it matters: only the name of a network is longer, and it is cut on purpose.
+    let _ = match (setup, part) {
+        (SetupView::JoinCode | SetupView::PageCode, _) => Ok(()),
+        (SetupView::Text, 0) => return large(target, "Wi-Fi setup"),
+        (SetupView::Text, 1) => write!(text, "Name {}", codes.hotspot.name),
+        (SetupView::Text, 2) => write!(text, "Password {}", codes.hotspot.password),
+        (SetupView::Text, _) => write!(text, "{}", PAGE_URL.trim_start_matches("http://")),
+        (SetupView::Connecting(_), 0) => return large(target, "CONNECTING"),
+        (SetupView::Connecting(name), 1) => name
+            .chars()
+            .map(|c| {
+                if matches!(c, ' '..='~' | '\u{a1}'..='\u{ff}') {
+                    c
+                } else {
+                    '?'
+                }
+            })
+            .try_for_each(|c| text.push(c).map_err(|_| core::fmt::Error)),
+        (SetupView::Connected(_), 0) => return large(target, "CONNECTED"),
+        (SetupView::Connected(address), 1) => write!(text, "{address}"),
+        (SetupView::Connected(_), 2) => write!(text, "Open it in a browser"),
+        (SetupView::Failed(_), 0) => return large(target, "NO WI-FI"),
+        (SetupView::Failed(error), 1) => write!(
+            text,
+            "{}",
+            match error {
+                JoinError::WrongPassword => "Wrong password",
+                JoinError::NotFound => "Network not found",
+                JoinError::NoConnection => "No connection",
+            }
+        ),
+        (SetupView::Failed(_), 2) => write!(text, "Retry on your phone"),
+        _ => Ok(()),
+    };
+    small(target, &text, 0, EDGES[part])
+}
+
 /// Draws the part `part` of a screen with `code` on the left and `lines` beside it, over whatever
 /// was there.
-pub fn draw_code<D>(
+fn draw_code<D>(
     target: &mut D,
     code: &Code,
     lines: [&str; PARTS],
@@ -181,10 +253,10 @@ where
 }
 
 /// What stands beside the code for joining.
-pub const JOIN_LINES: [&str; PARTS] = ["Wi-Fi setup", "", "Scan with", "your phone"];
+const JOIN_LINES: [&str; PARTS] = ["Wi-Fi setup", "", "Scan with", "your phone"];
 
 /// What stands beside the code for the page.
-pub const PAGE_LINES: [&str; PARTS] = ["Wi-Fi setup", "", "Scan to", "continue"];
+const PAGE_LINES: [&str; PARTS] = ["Wi-Fi setup", "", "Scan to", "continue"];
 
 /// Draws what is shown until there is something to report.
 pub fn draw_start<D>(target: &mut D) -> Result<(), D::Error>
@@ -288,6 +360,13 @@ mod tests {
         }
     }
 
+    fn codes() -> Codes {
+        Codes::new(crate::code::Hotspot::new(
+            [0, 0, 0, 0, 0x58, 0x88],
+            *b"0123456789",
+        ))
+    }
+
     fn frame(view: &View) -> Frame {
         let mut frame = Frame::new();
         redraw(&mut frame, view);
@@ -296,7 +375,7 @@ mod tests {
 
     fn redraw(frame: &mut Frame, view: &View) {
         for part in 0..PARTS {
-            draw_part(frame, view, NETWORK, part).unwrap();
+            draw_part(frame, view, &codes(), NETWORK, part).unwrap();
         }
     }
 
@@ -306,9 +385,13 @@ mod tests {
             for part in 0..PARTS {
                 let rows = EDGES[part]..EDGES[part + 1];
                 let mut target = Strict { rows, lit: 0 };
-                draw_part(&mut target, &view, NETWORK, part).unwrap();
-                let blank =
-                    matches!(view, View::Message { lines, .. } if part == 2 && lines[1].is_empty());
+                draw_part(&mut target, &view, &codes(), NETWORK, part).unwrap();
+                let blank = match &view {
+                    View::Message { lines, .. } => part == 2 && lines[1].is_empty(),
+                    View::Setup(SetupView::Connecting(_)) => part >= 2,
+                    View::Setup(SetupView::Connected(_) | SetupView::Failed(_)) => part == 3,
+                    _ => false,
+                };
                 assert_eq!(target.lit == 0, blank, "part {part} of {view:?}");
             }
         }
@@ -316,12 +399,9 @@ mod tests {
         draw_start(&mut Strict { rows, lit: 0 }).unwrap();
     }
 
-    /// Reads the code in the image with a real decoder.
-    fn read_back(code: &Code, lines: [&str; PARTS]) -> String {
-        let mut frame = Frame::new();
-        for part in 0..PARTS {
-            draw_code(&mut frame, code, lines, part).unwrap();
-        }
+    /// Reads the code in the image of `view` with a real decoder.
+    fn read_back(view: SetupView) -> String {
+        let frame = frame(&View::Setup(view));
         // Enlarged, and with the dark surroundings of the display.
         const SCALE: usize = 4;
         const EDGE: usize = 8;
@@ -339,20 +419,10 @@ mod tests {
 
     #[test]
     fn the_codes_on_the_display_read_back() {
-        let hotspot = crate::code::Hotspot::new([0, 0, 0, 0, 0x58, 0x88], *b"0123456789");
-        let text = format!("WIFI:T:WPA;S:odoshi-5888;P:{};;", hotspot.password);
-        assert_eq!(read_back(&Code::join(&hotspot), JOIN_LINES), text);
-        assert_eq!(read_back(&Code::page(), PAGE_LINES), "http://192.168.33.1");
-    }
-
-    #[test]
-    fn code_screens_fit() {
-        for lines in [JOIN_LINES, PAGE_LINES] {
-            for part in 0..PARTS {
-                let rows = EDGES[part]..EDGES[part + 1];
-                draw_code(&mut Strict { rows, lit: 0 }, &Code::page(), lines, part).unwrap();
-            }
-        }
+        let password = codes().hotspot.password;
+        let text = format!("WIFI:T:WPA;S:odoshi-5888;P:{password};;");
+        assert_eq!(read_back(SetupView::JoinCode), text);
+        assert_eq!(read_back(SetupView::PageCode), "http://192.168.33.1");
     }
 
     #[test]

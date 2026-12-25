@@ -101,6 +101,28 @@ impl Code {
     }
 }
 
+/// The feeder's own Wi-Fi with both of its codes.
+#[derive(Debug, Clone)]
+pub struct Codes {
+    /// Name and password.
+    pub hotspot: Hotspot,
+    /// The code for joining it.
+    pub join: Code,
+    /// The code for the page.
+    pub page: Code,
+}
+
+impl Codes {
+    /// Makes the codes for `hotspot`.
+    pub fn new(hotspot: Hotspot) -> Codes {
+        Codes {
+            join: Code::join(&hotspot),
+            page: Code::page(),
+            hotspot,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

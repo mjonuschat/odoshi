@@ -4,10 +4,8 @@ use embedded_graphics::pixelcolor::BinaryColor;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use embedded_graphics_simulator::{BinaryColorTheme, OutputSettingsBuilder, SimulatorDisplay};
-use odoshi::code::{Code, Hotspot};
-use odoshi::draw::{
-    HEIGHT, JOIN_LINES, PAGE_LINES, PARTS, WIDTH, draw_code, draw_part, draw_start,
-};
+use odoshi::code::{Codes, Hotspot};
+use odoshi::draw::{HEIGHT, PARTS, WIDTH, draw_part, draw_start};
 use odoshi::screen::every_view;
 
 const COLUMNS: usize = 4;
@@ -16,11 +14,8 @@ const GAP: usize = 8;
 fn main() {
     let views: Vec<_> = every_view().collect();
     let hotspot = Hotspot::new([0, 0, 0, 0, 0x58, 0x88], *b"0123456789");
-    let codes = [
-        (Code::join(&hotspot), JOIN_LINES),
-        (Code::page(), PAGE_LINES),
-    ];
-    let count = 1 + codes.len() + views.len();
+    let codes = Codes::new(hotspot);
+    let count = 1 + views.len();
     let rows = count.div_ceil(COLUMNS);
     let (cell_width, cell_height) = (WIDTH + GAP, HEIGHT + GAP);
     let mut sheet = SimulatorDisplay::<BinaryColor>::new(Size::new(
@@ -46,13 +41,7 @@ fn main() {
             continue;
         }
         for part in 0..PARTS {
-            match codes.get(index - 1) {
-                Some((code, lines)) => draw_code(&mut cell, code, *lines, part).unwrap(),
-                None => {
-                    let view = &views[index - 1 - codes.len()];
-                    draw_part(&mut cell, view, "No Wi-Fi", part).unwrap();
-                }
-            }
+            draw_part(&mut cell, &views[index - 1], &codes, "No Wi-Fi", part).unwrap();
         }
     }
 

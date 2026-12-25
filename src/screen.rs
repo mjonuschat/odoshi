@@ -1,9 +1,13 @@
 //! Decides what the display shows and when it sleeps.
 
+use core::net::Ipv4Addr;
+
 use crate::feeder::{Note, Problem, State, Update};
 use crate::motion::MoveError;
+use crate::setup::{JoinError, Name, SetupView};
 
-/// Time without a press, a change of state or a new message after which the display sleeps.
+/// Time without a press, a change of state, a new message, or activity in Wi-Fi setup after which the
+/// display sleeps.
 const SLEEP_AFTER_MS: u64 = 600_000;
 
 /// How long automatic feeding is covered by the message that the printer holds the filament.
@@ -13,7 +17,7 @@ const HELD_MS: u64 = 30_000;
 const MAX_FAILED_CHECKS: u8 = 2;
 
 /// What the display shows, apart from its last line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {
     /// The state and the sensors.
     Status {
@@ -33,6 +37,8 @@ pub enum View {
         /// What happened and what to do. An unused line is empty.
         lines: [&'static str; 2],
     },
+    /// Wi-Fi setup, which covers everything else.
+    Setup(SetupView),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +56,7 @@ enum Message {
 pub struct Screen {
     state: State,
     message: Option<Message>,
+    setup: Option<SetupView>,
     powered: bool,
     failed_checks: u8,
     last_activity_ms: u64,
@@ -61,6 +68,7 @@ impl Screen {
         Screen {
             state,
             message: (crashed && state != State::Empty).then_some(Message::Crashed),
+            setup: None,
             powered: true,
             failed_checks: 0,
             last_activity_ms: now_ms,
@@ -73,7 +81,16 @@ impl Screen {
     }
 
     /// Follows one update of the feeder, which is in `state` after it.
-    pub fn update(&mut self, now_ms: u64, state: State, update: &Update) {
+    ///
+    /// `setup` is what Wi-Fi setup shows, if it is open, and `phones` how many have joined it.
+    pub fn update(
+        &mut self,
+        now_ms: u64,
+        state: State,
+        update: &Update,
+        setup: Option<SetupView>,
+        phones: usize,
+    ) {
         let was_awake = self.awake(now_ms);
         let changed = state != self.state;
         self.state = state;
@@ -82,8 +99,9 @@ impl Screen {
             self.message,
             Some(Message::HeldByPrinter { until_ms: Some(until_ms) }) if now_ms >= until_ms
         );
-        // Without power the message is covered, so the press cannot be an answer to it.
-        let answered = update.pressed && was_awake && self.powered;
+        // While the message is covered, the press cannot be an answer to it.
+        let covered = !self.powered || self.setup.is_some();
+        let answered = update.pressed && was_awake && !covered;
         if changed || answered || held_ended {
             self.message = None;
         }
@@ -95,7 +113,9 @@ impl Screen {
         if new_message.is_some() {
             self.message = new_message;
         }
-        if changed || update.pressed || new_message.is_some() {
+        let setup_active = setup.is_some() && phones > 0 || setup != self.setup;
+        self.setup = setup;
+        if changed || update.pressed || new_message.is_some() || setup_active {
             self.last_activity_ms = now_ms;
         }
     }
@@ -122,6 +142,9 @@ impl Screen {
 
     /// What to show, with the filament at the inlet and the gear, and the buffer from 0 to 5.
     pub fn view(&self, inlet: bool, gear: bool, buffer: u8) -> View {
+        if let Some(setup) = &self.setup {
+            return View::Setup(setup.clone());
+        }
         if !self.powered {
             return View::Message {
                 title: "NO 24 V",
@@ -188,6 +211,22 @@ fn reason(problem: Problem) -> [&'static str; 2] {
     }
 }
 
+fn every_setup_view() -> impl Iterator<Item = SetupView> {
+    [
+        SetupView::JoinCode,
+        SetupView::PageCode,
+        SetupView::Text,
+        SetupView::Connecting(
+            Name::try_from("Fr\u{fc}hst\u{fc}ck im Gr\u{fc}nen 2.4 G").expect("fits"),
+        ),
+        SetupView::Connected(Ipv4Addr::new(255, 255, 255, 255)),
+        SetupView::Failed(JoinError::WrongPassword),
+        SetupView::Failed(JoinError::NotFound),
+        SetupView::Failed(JoinError::NoConnection),
+    ]
+    .into_iter()
+}
+
 /// One view for every title and text there is. For tests and for the preview pictures.
 #[doc(hidden)]
 pub fn every_view() -> impl Iterator<Item = View> {
@@ -220,6 +259,7 @@ pub fn every_view() -> impl Iterator<Item = View> {
         .into_iter()
         .chain(core::iter::once(unpowered.view(true, true, 0)))
         .chain(messages.map(text))
+        .chain(every_setup_view().map(View::Setup))
 }
 
 #[cfg(test)]
@@ -245,13 +285,14 @@ mod tests {
     fn stopped(problem: Problem) -> Screen {
         let mut s = screen(State::Automatic);
         let notes = [Note::GaveUp(problem), Note::Entered(State::Ready)];
-        s.update(0, State::Ready, &update(false, &notes));
+        s.update(0, State::Ready, &update(false, &notes), None, 0);
         s
     }
 
     fn title(s: &Screen) -> &'static str {
         match s.view(true, true, 3) {
             View::Status { title, .. } | View::Message { title, .. } => title,
+            View::Setup(_) => "setup",
         }
     }
 
@@ -327,7 +368,7 @@ mod tests {
 
         let after = |state, note| {
             let mut s = screen(State::Automatic);
-            s.update(0, state, &update(false, &[note]));
+            s.update(0, state, &update(false, &[note]), None, 0);
             message(&s)
         };
         assert_eq!(
@@ -355,25 +396,31 @@ mod tests {
     #[test]
     fn a_message_survives_its_own_change_of_state() {
         let mut s = stopped(Problem::NotFilling);
-        s.update(1, State::Ready, &update(false, &[]));
+        s.update(1, State::Ready, &update(false, &[]), None, 0);
         assert_eq!(title(&s), "STOPPED");
     }
 
     #[test]
     fn a_press_or_a_change_of_state_removes_a_message() {
         let mut s = stopped(Problem::NotFilling);
-        s.update(1, State::Ready, &update(true, &[]));
+        s.update(1, State::Ready, &update(true, &[]), None, 0);
         assert_eq!(title(&s), "READY");
 
         let mut s = stopped(Problem::NotFilling);
-        s.update(1, State::Empty, &update(false, &[]));
+        s.update(1, State::Empty, &update(false, &[]), None, 0);
         assert_eq!(title(&s), "NO FILAMENT");
     }
 
     #[test]
     fn the_newer_message_wins() {
         let mut s = stopped(Problem::NotFilling);
-        s.update(1, State::Ready, &update(true, &[Note::LoadIgnored]));
+        s.update(
+            1,
+            State::Ready,
+            &update(true, &[Note::LoadIgnored]),
+            None,
+            0,
+        );
         assert_eq!(title(&s), "NOT READY");
     }
 
@@ -381,15 +428,15 @@ mod tests {
     fn held_gives_way_to_feeding_after_half_a_minute() {
         let held = update(false, &[Note::HeldByPrinter]);
         let mut s = screen(State::Unloading);
-        s.update(0, State::Automatic, &held);
-        s.update(29_999, State::Automatic, &update(false, &[]));
+        s.update(0, State::Automatic, &held, None, 0);
+        s.update(29_999, State::Automatic, &update(false, &[]), None, 0);
         assert_eq!(title(&s), "HELD");
-        s.update(30_000, State::Automatic, &update(false, &[]));
+        s.update(30_000, State::Automatic, &update(false, &[]), None, 0);
         assert_eq!(title(&s), "FEEDING");
 
         let mut s = screen(State::Unloading);
-        s.update(0, State::Ready, &held);
-        s.update(MINUTE, State::Ready, &update(false, &[]));
+        s.update(0, State::Ready, &held, None, 0);
+        s.update(MINUTE, State::Ready, &update(false, &[]), None, 0);
         assert_eq!(title(&s), "HELD");
     }
 
@@ -399,8 +446,8 @@ mod tests {
             let mut s = stopped(Problem::NotFilling);
             s.power_lost(1);
             assert_eq!(title(&s), "NO 24 V");
-            s.update(2, State::Ready, &update(true, &[]));
-            s.update(3, state, &update(false, &[]));
+            s.update(2, State::Ready, &update(true, &[]), None, 0);
+            s.update(3, state, &update(false, &[]), None, 0);
             assert_eq!(title(&s), "NO 24 V");
             s.power_check(4, true);
             assert_eq!(title(&s), afterwards);
@@ -411,8 +458,8 @@ mod tests {
     fn the_display_sleeps_ten_minutes_after_the_last_activity() {
         for (state, pressed) in [(State::Ready, true), (State::Empty, false)] {
             let mut s = screen(State::Ready);
-            s.update(MINUTE, state, &update(pressed, &[]));
-            s.update(5 * MINUTE, state, &update(false, &[]));
+            s.update(MINUTE, state, &update(pressed, &[]), None, 0);
+            s.update(5 * MINUTE, state, &update(false, &[]), None, 0);
             assert!(s.awake(MINUTE + 599_999));
             assert!(!s.awake(MINUTE + 600_000));
         }
@@ -423,7 +470,7 @@ mod tests {
         let mut s = screen(State::Automatic);
         assert!(!s.awake(20 * MINUTE));
         let held = update(false, &[Note::HeldByPrinter]);
-        s.update(20 * MINUTE, State::Automatic, &held);
+        s.update(20 * MINUTE, State::Automatic, &held, None, 0);
         assert!(s.awake(20 * MINUTE));
 
         assert!(!s.awake(40 * MINUTE));
@@ -435,11 +482,50 @@ mod tests {
     fn the_waking_press_shows_the_message_and_the_next_removes_it() {
         let mut s = stopped(Problem::NotFilling);
         assert!(!s.awake(20 * MINUTE));
-        s.update(20 * MINUTE, State::Ready, &update(true, &[]));
+        s.update(20 * MINUTE, State::Ready, &update(true, &[]), None, 0);
         assert!(s.awake(20 * MINUTE));
         assert_eq!(title(&s), "STOPPED");
-        s.update(20 * MINUTE + 500, State::Ready, &update(true, &[]));
+        s.update(20 * MINUTE + 500, State::Ready, &update(true, &[]), None, 0);
         assert_eq!(title(&s), "READY");
+    }
+
+    #[test]
+    fn setup_covers_missing_power_and_keeps_messages() {
+        let mut s = stopped(Problem::NotFilling);
+        s.power_lost(0);
+        let nothing = update(false, &[]);
+        s.update(1, State::Ready, &nothing, Some(SetupView::JoinCode), 0);
+        assert_eq!(title(&s), "setup");
+        let press = update(true, &[]);
+        s.update(2, State::Ready, &press, Some(SetupView::Text), 0);
+        s.power_check(3, true);
+        assert_eq!(title(&s), "setup");
+        s.update(4, State::Ready, &nothing, None, 0);
+        assert_eq!(title(&s), "STOPPED");
+    }
+
+    #[test]
+    fn a_joined_phone_keeps_the_display_on() {
+        for (phones, awake) in [(0, false), (1, true)] {
+            let mut s = screen(State::Empty);
+            let nothing = update(false, &[]);
+            for minute in 0..=20 {
+                let view = Some(SetupView::PageCode);
+                s.update(minute * MINUTE, State::Empty, &nothing, view, phones);
+            }
+            assert_eq!(s.awake(20 * MINUTE), awake);
+        }
+    }
+
+    #[test]
+    fn a_result_of_setup_wakes_the_display() {
+        let mut s = screen(State::Empty);
+        let nothing = update(false, &[]);
+        s.update(0, State::Empty, &nothing, Some(SetupView::JoinCode), 0);
+        assert!(!s.awake(20 * MINUTE));
+        let failed = SetupView::Failed(JoinError::NotFound);
+        s.update(20 * MINUTE, State::Empty, &nothing, Some(failed), 0);
+        assert!(s.awake(20 * MINUTE));
     }
 
     #[test]

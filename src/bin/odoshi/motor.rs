@@ -148,7 +148,7 @@ struct FeederWatcher {
     feeder: RefCell<Feeder>,
     screen: RefCell<Screen>,
     /// What the display was last told to show.
-    shown: Cell<Option<View>>,
+    shown: RefCell<Option<View>>,
     /// The sample of the last update.
     seen: Cell<InputSample>,
 }
@@ -160,7 +160,7 @@ impl FeederWatcher {
         FeederWatcher {
             feeder: RefCell::new(feeder),
             screen: RefCell::new(screen),
-            shown: Cell::new(None),
+            shown: RefCell::new(None),
             seen: Cell::new(sample),
         }
     }
@@ -264,13 +264,15 @@ impl FeederWatcher {
         QUIET.store(feeder.state() == State::Automatic, Ordering::Relaxed);
 
         let mut screen = self.screen.borrow_mut();
-        screen.update(*now_ms, feeder.state(), update);
+        screen.update(*now_ms, feeder.state(), update, None, 0);
         let filament = |input: Input| self.seen.get().settled[input as usize] == Level::High;
         let view = screen.awake(*now_ms).then(|| {
             let (inlet, gear) = (filament(Input::Inlet1), filament(Input::Inlet2));
             screen.view(inlet, gear, feeder.buffer())
         });
-        if self.shown.replace(view) != view {
+        let mut shown = self.shown.borrow_mut();
+        if *shown != view {
+            *shown = view.clone();
             display::SHOW.signal(view);
         }
     }

@@ -351,6 +351,7 @@ fn start_wifi(spawner: Spawner, wifi: WIFI<'static>, hotspot: Hotspot, saved: Op
     spawner.spawn(http::dhcp_task(own).expect(ONCE));
     spawner.spawn(http::dns_task(own).expect(ONCE));
     spawner.spawn(wifi::phones_task().expect(ONCE));
+    spawner.spawn(printer::printer_task(home).expect(ONCE));
     let radio = Radio::new(controller, home, hotspot, saved);
     spawner.spawn(wifi::wifi_task(radio).expect(ONCE));
 }

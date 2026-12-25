@@ -7,6 +7,7 @@ use crate::feeder::{Note, Problem, State};
 use crate::hub::HubReading;
 use crate::input::{Input, Level};
 use crate::motion::{MoveError, tenths_of_mm};
+use crate::settings::PrinterLink;
 use crate::setup::JoinError;
 
 /// Bytes a serial line can hold, enough for the longest snapshot.
@@ -53,6 +54,19 @@ impl Display for WifiEvent {
     }
 }
 
+/// Something about the printer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrinterEvent {
+    /// The connection changed.
+    Link(PrinterLink),
+    /// The printer was asked to pause.
+    PauseSent,
+    /// It confirmed the pause.
+    Paused,
+    /// It refused the pause.
+    PauseRefused,
+}
+
 /// Something to report, stamped with the time it was detected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Event {
@@ -69,6 +83,8 @@ pub enum EventKind {
     Changed(Input, Level),
     /// Something changed about Wi-Fi.
     Wifi(WifiEvent),
+    /// Something about the printer.
+    Printer(PrinterEvent),
     /// A new hub reading.
     Hub(HubReading),
     /// The state of every input and the hub.
@@ -121,6 +137,10 @@ impl Display for Event {
                 }
             }
             EventKind::Wifi(event) => write!(f, "wi-fi {event}"),
+            EventKind::Printer(PrinterEvent::Link(link)) => write!(f, "printer {}", link.text()),
+            EventKind::Printer(PrinterEvent::PauseSent) => f.write_str("pause sent"),
+            EventKind::Printer(PrinterEvent::Paused) => f.write_str("print paused"),
+            EventKind::Printer(PrinterEvent::PauseRefused) => f.write_str("pause refused"),
             EventKind::Hub(hub) => write!(
                 f,
                 "hub {}mV raw={} ({})",

@@ -19,6 +19,7 @@ use odoshi::feeder::{Action, Feeder, State, Update};
 use odoshi::input::{Input, Level};
 use odoshi::link::Link;
 use odoshi::motion::{BURST_STEPS, InputSample, MoveError, STEP_PERIOD_US, inputs_fresh};
+use odoshi::pause::PauseGuard;
 use odoshi::report::{Event, EventKind, WifiEvent};
 use odoshi::screen::{Screen, View};
 use odoshi::setup;
@@ -27,7 +28,7 @@ use odoshi::web::Status;
 
 use crate::buzzer::BEEP;
 use crate::driver::Driver;
-use crate::{display, output, storage, wifi};
+use crate::{display, output, printer, storage, wifi};
 
 /// The latest input sample. `sampled_us` is 0 until the first real one.
 pub static INPUTS: Mutex<CriticalSectionRawMutex, Cell<InputSample>> =
@@ -169,6 +170,8 @@ struct FeederWatcher {
     shown: RefCell<Option<(View, Link)>>,
     /// The sample of the last update.
     seen: Cell<InputSample>,
+    /// Says when a running print is to be paused.
+    pause: RefCell<PauseGuard>,
 }
 
 impl FeederWatcher {
@@ -180,6 +183,9 @@ impl FeederWatcher {
             screen: RefCell::new(screen),
             shown: RefCell::new(None),
             seen: Cell::new(sample),
+            pause: RefCell::new(PauseGuard::new(
+                crashed && sample.settled[Input::Inlet1 as usize] == Level::High,
+            )),
         }
     }
 
@@ -231,7 +237,9 @@ impl FeederWatcher {
         let was_off = self.action() == Action::Off;
         let now_ms = now_ms();
         let awake = self.screen.borrow().awake(now_ms);
+        self.hear_printer(now_ms);
         let update = self.feeder.borrow_mut().update(now_ms, &sample, awake);
+        self.watch_print(&sample, &update);
         let pending = Pending {
             now_ms,
             awake,
@@ -251,6 +259,29 @@ impl FeederWatcher {
         })
     }
 
+    /// Passes on to the pause rules what the printer has said.
+    fn hear_printer(&self, now_ms: u64) {
+        let mut pause = self.pause.borrow_mut();
+        if printer::PRINTER_CHANGED.swap(false, Ordering::Relaxed) {
+            pause.forget();
+        }
+        if let Some(ok) = printer::ANSWER.try_take() {
+            pause.answered(ok, now_ms);
+        }
+        pause.printer(printer::PRINTER.lock(Cell::get));
+        pause.tick(now_ms);
+    }
+
+    /// Passes on to the pause rules what the feeder has done, and asks for a pause if one is due.
+    fn watch_print(&self, sample: &InputSample, update: &Update) {
+        let mut pause = self.pause.borrow_mut();
+        let inlet = sample.settled[Input::Inlet1 as usize] == Level::High;
+        pause.feeder(inlet, update.pressed, &update.notes, printer::spool_end());
+        if pause.due() {
+            printer::PAUSE.signal(());
+        }
+    }
+
     /// Ends what the feeder was doing because of `error`. The motor must already be off.
     fn fail(&self, error: MoveError) {
         let now_ms = now_ms();
@@ -259,6 +290,7 @@ impl FeederWatcher {
             .feeder
             .borrow_mut()
             .failed(now_ms, &latest_inputs(), error);
+        self.watch_print(&latest_inputs(), &update);
         if matches!(error, MoveError::NotAnswering | MoveError::Restarted) {
             self.screen.borrow_mut().power_lost(now_ms);
         }

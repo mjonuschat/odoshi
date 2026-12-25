@@ -4,6 +4,8 @@ use core::fmt::{self, Write};
 
 use serde::Deserialize;
 
+use crate::pause::Report;
+
 /// The id of the identify request.
 pub const IDENTIFY: u32 = 1;
 /// The id of the subscription.
@@ -87,6 +89,23 @@ pub fn pause(out: &mut impl Write) -> fmt::Result {
         out,
         r#"{{"jsonrpc":"2.0","method":"printer.print.pause","id":{PAUSE}}}"#
     )
+}
+
+/// Puts the figures of single messages together.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Printing {
+    state: Option<PrintState>,
+    used_mm: f64,
+}
+
+impl Printing {
+    /// Takes in what a message said, and returns the whole picture once the state is known.
+    pub fn apply(&mut self, stats: Stats) -> Option<Report> {
+        self.state = stats.state.or(self.state);
+        self.used_mm = stats.used_mm.unwrap_or(self.used_mm);
+        let used_mm = self.used_mm;
+        self.state.map(|state| Report { state, used_mm })
+    }
 }
 
 #[derive(Deserialize)]
@@ -276,6 +295,25 @@ mod tests {
         let answer = json!({"jsonrpc": "2.0", "id": 2,
             "error": {"code": 401, "message": "Unauthorized \"x\"", "data": {"a": [1]}}});
         assert_eq!(parsed(answer), Incoming::Refused { id: 2, code: 401 });
+    }
+
+    #[test]
+    fn partial_updates_build_one_report() {
+        let report = |state, used_mm| Some(Report { state, used_mm });
+        let mut printing = Printing::default();
+        assert_eq!(printing.apply(stats(None, Some(5.0))), None);
+        assert_eq!(
+            printing.apply(stats(Some(PrintState::Printing), None)),
+            report(PrintState::Printing, 5.0)
+        );
+        assert_eq!(
+            printing.apply(stats(None, Some(7.0))),
+            report(PrintState::Printing, 7.0)
+        );
+        assert_eq!(
+            printing.apply(stats(Some(PrintState::Paused), None)),
+            report(PrintState::Paused, 7.0)
+        );
     }
 
     #[test]

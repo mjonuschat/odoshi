@@ -4,12 +4,13 @@ use core::convert::Infallible;
 
 use embedded_graphics::Pixel;
 use embedded_graphics::mono_font::MonoTextStyle;
-use embedded_graphics::mono_font::ascii::{FONT_6X13, FONT_10X20};
+use embedded_graphics::mono_font::ascii::{FONT_5X8, FONT_6X13, FONT_10X20};
 use embedded_graphics::pixelcolor::BinaryColor;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Circle, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::{Baseline, Text};
 
+use crate::code::Code;
 use crate::feeder::PULSES_PER_FILL;
 use crate::screen::View;
 
@@ -139,6 +140,52 @@ where
     }
 }
 
+/// Draws the part `part` of a screen with `code` on the left and `lines` beside it, over whatever
+/// was there.
+pub fn draw_code<D>(
+    target: &mut D,
+    code: &Code,
+    lines: [&str; PARTS],
+    part: usize,
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = BinaryColor>,
+{
+    /// Pixels along each side of a module.
+    const MODULE: i32 = 2;
+    const SIDE: i32 = HEIGHT as i32;
+
+    let (top, bottom) = (EDGES[part], EDGES[part + 1]);
+    let fill = |target: &mut D, x: i32, y: i32, width: i32, height: i32, color| {
+        let size = Size::new(width as u32, height as u32);
+        target.fill_solid(&Rectangle::new(Point::new(x, y), size), color)
+    };
+    // Lit pixels are the paper, because many phones do not read a code with light modules.
+    fill(target, 0, top, SIDE, bottom - top, BinaryColor::On)?;
+    let beside = WIDTH as i32 - SIDE;
+    fill(target, SIDE, top, beside, bottom - top, BinaryColor::Off)?;
+
+    let margin = (SIDE - code.size() * MODULE) / 2;
+    for y in top.max(margin)..bottom.min(SIDE - margin) {
+        for x in 0..code.size() {
+            if code.dark(x, (y - margin) / MODULE) {
+                fill(target, margin + x * MODULE, y, MODULE, 1, BinaryColor::Off)?;
+            }
+        }
+    }
+
+    let style = MonoTextStyle::new(&FONT_5X8, BinaryColor::On);
+    let corner = Point::new(SIDE + 4, top + 3);
+    Text::with_baseline(lines[part], corner, style, Baseline::Top).draw(target)?;
+    Ok(())
+}
+
+/// What stands beside the code for joining.
+pub const JOIN_LINES: [&str; PARTS] = ["Wi-Fi setup", "", "Scan with", "your phone"];
+
+/// What stands beside the code for the page.
+pub const PAGE_LINES: [&str; PARTS] = ["Wi-Fi setup", "", "Scan to", "continue"];
+
 /// Draws what is shown until there is something to report.
 pub fn draw_start<D>(target: &mut D) -> Result<(), D::Error>
 where
@@ -267,6 +314,45 @@ mod tests {
         }
         let rows = 0..HEIGHT as i32;
         draw_start(&mut Strict { rows, lit: 0 }).unwrap();
+    }
+
+    /// Reads the code in the image with a real decoder.
+    fn read_back(code: &Code, lines: [&str; PARTS]) -> String {
+        let mut frame = Frame::new();
+        for part in 0..PARTS {
+            draw_code(&mut frame, code, lines, part).unwrap();
+        }
+        // Enlarged, and with the dark surroundings of the display.
+        const SCALE: usize = 4;
+        const EDGE: usize = 8;
+        let side = (HEIGHT + 2 * EDGE) * SCALE;
+        let mut image = rqrr::PreparedImage::prepare_from_greyscale(side, side, |x, y| {
+            let pixel = |at: usize| (at / SCALE).checked_sub(EDGE).filter(|&at| at < HEIGHT);
+            let lit = pixel(x)
+                .zip(pixel(y))
+                .is_some_and(|(x, y)| frame.page(y / 8)[x] >> (y % 8) & 1 == 1);
+            if lit { 255 } else { 0 }
+        });
+        let grids = image.detect_grids();
+        grids[0].decode().unwrap().1
+    }
+
+    #[test]
+    fn the_codes_on_the_display_read_back() {
+        let hotspot = crate::code::Hotspot::new([0, 0, 0, 0, 0x58, 0x88], *b"0123456789");
+        let text = format!("WIFI:T:WPA;S:odoshi-5888;P:{};;", hotspot.password);
+        assert_eq!(read_back(&Code::join(&hotspot), JOIN_LINES), text);
+        assert_eq!(read_back(&Code::page(), PAGE_LINES), "http://192.168.33.1");
+    }
+
+    #[test]
+    fn code_screens_fit() {
+        for lines in [JOIN_LINES, PAGE_LINES] {
+            for part in 0..PARTS {
+                let rows = EDGES[part]..EDGES[part + 1];
+                draw_code(&mut Strict { rows, lit: 0 }, &Code::page(), lines, part).unwrap();
+            }
+        }
     }
 
     #[test]

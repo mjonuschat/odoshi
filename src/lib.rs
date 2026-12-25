@@ -17,6 +17,7 @@ pub mod setup;
 pub mod tmc2209;
 pub mod watcher;
 pub mod web;
+pub mod websocket;
 
 /// First line sent after start-up.
 pub const START_LINE: &str = concat!("odoshi ", env!("CARGO_PKG_VERSION"), " wi-fi\r\n");

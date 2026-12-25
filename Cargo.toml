@@ -7,6 +7,8 @@ license = "MIT OR Apache-2.0"
 
 [features]
 firmware = []
+# Test build that takes new firmware over Wi-Fi, see src/bin/odoshi/update.rs.
+remote-flash = ["esp-bootloader-esp-idf/unstable-hal"]
 # Test build that hangs on purpose during the first three moves, see src/bin/odoshi/hang.rs.
 hang-test = []
 

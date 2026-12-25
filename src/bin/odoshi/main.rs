@@ -15,6 +15,8 @@ mod output;
 mod printer;
 mod saved;
 mod storage;
+#[cfg(feature = "remote-flash")]
+mod update;
 mod wifi;
 
 use core::sync::atomic::Ordering;
@@ -352,6 +354,8 @@ fn start_wifi(spawner: Spawner, wifi: WIFI<'static>, hotspot: Hotspot, saved: Op
     spawner.spawn(http::dns_task(own).expect(ONCE));
     spawner.spawn(wifi::phones_task().expect(ONCE));
     spawner.spawn(printer::printer_task(home).expect(ONCE));
+    #[cfg(feature = "remote-flash")]
+    spawner.spawn(update::update_task(home).expect(ONCE));
     let radio = Radio::new(controller, home, hotspot, saved);
     spawner.spawn(wifi::wifi_task(radio).expect(ONCE));
 }

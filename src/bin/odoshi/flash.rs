@@ -33,6 +33,13 @@ pub fn init(flash: FLASH<'static>) {
     }
 }
 
+/// Lets `action` use the driver, or returns `None` if the chip was not recognised.
+#[cfg(feature = "remote-flash")]
+pub fn with_driver<R>(action: impl FnOnce(&mut Flash<'static, Blocking>) -> R) -> Option<R> {
+    let mut driver = DRIVER.try_lock().expect("nobody waits while holding it");
+    driver.as_mut().map(action)
+}
+
 /// A part of flash that nothing else uses.
 #[derive(Debug, Clone, Copy)]
 pub struct Region {

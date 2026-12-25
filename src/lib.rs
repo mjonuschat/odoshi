@@ -17,6 +17,7 @@ pub mod screen;
 pub mod settings;
 pub mod setup;
 pub mod tmc2209;
+pub mod update;
 pub mod watcher;
 pub mod web;
 pub mod websocket;

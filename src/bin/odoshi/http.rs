@@ -33,8 +33,9 @@ const DNS_PORT: u16 = 53;
 /// Servers for each network, which is how many requests are answered at the same time.
 pub const SERVERS: usize = 2;
 
-/// DHCP, DNS in both directions, the connection to the printer and the servers, with one to spare.
-const SOCKETS: usize = SERVERS + 4;
+/// DHCP, DNS in both directions, the connection to the printer, updates in test builds and the
+/// servers, with one to spare.
+const SOCKETS: usize = SERVERS + 5;
 
 /// Room for a request with its headers and a form.
 const REQUEST_SIZE: usize = 1024 + MAX_FORM;

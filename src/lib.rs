@@ -8,6 +8,7 @@ pub mod hub;
 pub mod input;
 pub mod motion;
 pub mod report;
+pub mod screen;
 pub mod tmc2209;
 pub mod watcher;
 

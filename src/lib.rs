@@ -11,6 +11,7 @@ pub mod input;
 pub mod link;
 pub mod moonraker;
 pub mod motion;
+pub mod pause;
 pub mod report;
 pub mod screen;
 pub mod settings;

@@ -67,6 +67,8 @@ pub enum State {
     Automatic,
     /// Bringing the filament back out.
     Unloading,
+    /// The spool is empty, and the gear still holds the end of the filament.
+    EndHeld,
 }
 
 /// What the motor should do.
@@ -110,6 +112,8 @@ pub enum Note {
     GaveUp(Problem),
     /// The end of the filament has left the gear.
     SpoolEmpty,
+    /// The spool is empty, and the end of the filament stays in the gear.
+    EndHeld,
     /// The printer holds the filament, so it was not pulled out.
     HeldByPrinter,
     /// The gear has let go of the filament, but Inlet 1 still sees it.
@@ -130,7 +134,11 @@ impl Note {
     pub fn beeps(&self) -> bool {
         matches!(
             self,
-            Note::GaveUp(_) | Note::SpoolEmpty | Note::HeldByPrinter | Note::PullOut
+            Note::GaveUp(_)
+                | Note::SpoolEmpty
+                | Note::EndHeld
+                | Note::HeldByPrinter
+                | Note::PullOut
         )
     }
 }

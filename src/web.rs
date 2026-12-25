@@ -153,6 +153,7 @@ pub fn status_json(status: &Status, out: &mut impl Write) -> fmt::Result {
         State::Loading => "loading",
         State::Automatic => "automatic",
         State::Unloading => "unloading",
+        State::EndHeld => "end-held",
     };
     write!(out, r#"{{"state":"{state}","title":"#)?;
     match &status.view {

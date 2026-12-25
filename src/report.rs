@@ -177,6 +177,7 @@ fn write_note(f: &mut Formatter<'_>, note: Note) -> fmt::Result {
         Note::Entered(state) => write!(f, "state {}", state_name(state)),
         Note::GaveUp(problem) => write!(f, "gave up: {}", problem_name(problem)),
         Note::SpoolEmpty => f.write_str("spool empty"),
+        Note::EndHeld => f.write_str("spool empty, end held"),
         Note::HeldByPrinter => f.write_str("filament held by the printer"),
         Note::PullOut => f.write_str("pull the filament out"),
         Note::LoadIgnored => f.write_str("load ignored, buffer not at rest"),
@@ -200,6 +201,7 @@ fn state_name(state: State) -> &'static str {
         State::Loading => "loading",
         State::Automatic => "automatic",
         State::Unloading => "unloading",
+        State::EndHeld => "end held",
     }
 }
 

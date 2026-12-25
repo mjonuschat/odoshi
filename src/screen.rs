@@ -160,6 +160,7 @@ impl Screen {
             State::Parking | State::Loading => "LOADING",
             State::Automatic => "FEEDING",
             State::Unloading => "UNLOADING",
+            State::EndHeld => "SPOOL EMPTY",
         };
         View::Status {
             title,
@@ -180,7 +181,7 @@ impl Screen {
             }),
             Note::LoadIgnored => Some(Message::LoadIgnored),
             Note::PullOut => Some(Message::PullOut),
-            Note::Entered(_) | Note::Fed { .. } => None,
+            Note::Entered(_) | Note::EndHeld | Note::Fed { .. } => None,
         }
     }
 }

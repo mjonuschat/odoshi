@@ -1,6 +1,6 @@
 [package]
 name = "odoshi"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -41,7 +41,7 @@ undocumented_unsafe_blocks = "warn"
 codegen-units = 1
 debug = 2
 lto = "fat"
-opt-level = "s"
+opt-level = 3
 
 # The flash driver runs with the caches off, so it must not call code in flash. esp-hal guarantees
 # that only at level 2 or 3; below, the chip can lock up at run time.

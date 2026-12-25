@@ -14,8 +14,4 @@ pub mod tmc2209;
 pub mod watcher;
 
 /// First line sent after start-up.
-pub const START_LINE: &str = concat!(
-    "odoshi ",
-    env!("CARGO_PKG_VERSION"),
-    " automatic feeding\r\n"
-);
+pub const START_LINE: &str = concat!("odoshi ", env!("CARGO_PKG_VERSION"), " screen\r\n");

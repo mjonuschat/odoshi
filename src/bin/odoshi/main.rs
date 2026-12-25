@@ -4,6 +4,7 @@
 //! same lines in flash and feeds filament to the printer.
 
 mod buzzer;
+mod display;
 mod driver;
 #[cfg(feature = "hang-test")]
 mod hang;
@@ -17,11 +18,14 @@ use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Ticker};
 use esp_backtrace as _;
 use esp_hal::analog::adc::{Adc, AdcConfig, Attenuation};
+use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Input, InputConfig, Level as PinLevel, Output, OutputConfig, Pull};
 use esp_hal::peripherals::GPIO;
 use esp_hal::ram;
 use esp_hal::rtc_cntl::SocResetReason;
+use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::system::reset_reason;
+use esp_hal::time::Rate;
 use esp_hal::timer::timg::{MwdtStage, TimerGroup};
 use esp_hal::uart::{Config as UartConfig, RxConfig, Uart, UartTx};
 use odoshi::input::{Input as FeederInput, Level};
@@ -29,6 +33,7 @@ use odoshi::motion::{InputSample, watchdog_may_feed};
 use odoshi::report::{Event, EventKind, RestartReason};
 use odoshi::watcher::Watcher;
 
+use crate::display::Panel;
 use crate::driver::Driver;
 
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -92,7 +97,7 @@ fn take_restart_reason() -> RestartReason {
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
-    let peripherals = esp_hal::init(esp_hal::Config::default());
+    let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
 
     // Motor enable is active low, so it goes high before anything else.
     let motor_enable = Output::new(peripherals.GPIO20, PinLevel::High, OutputConfig::default());
@@ -103,9 +108,10 @@ async fn main(spawner: Spawner) -> ! {
 
     esp_rtos::start(TimerGroup::new(peripherals.TIMG0).timer0);
 
+    let restart_reason = take_restart_reason();
     output::emit(Event {
         at_ms: Instant::now().as_millis(),
-        kind: EventKind::Started(take_restart_reason()),
+        kind: EventKind::Started(restart_reason),
     });
     storage::open(peripherals.FLASH).await;
     #[cfg(feature = "hang-test")]
@@ -143,6 +149,22 @@ async fn main(spawner: Spawner) -> ! {
             .expect("the buzzer task is spawned only once"),
     );
 
+    let spi = Spi::new(
+        peripherals.SPI2,
+        SpiConfig::default().with_frequency(Rate::from_mhz(10)),
+    )
+    .expect("10 MHz is a valid SPI setting")
+    .with_sck(peripherals.GPIO19)
+    .with_mosi(peripherals.GPIO8);
+    spawner.spawn(
+        display::display_task(Panel {
+            spi,
+            select: Output::new(peripherals.GPIO17, PinLevel::High, OutputConfig::default()),
+            data: Output::new(peripherals.GPIO18, PinLevel::Low, OutputConfig::default()),
+        })
+        .expect("the display task is spawned only once"),
+    );
+
     let driver_uart = Uart::new(
         peripherals.UART1,
         UartConfig::default()
@@ -162,6 +184,10 @@ async fn main(spawner: Spawner) -> ! {
             peripherals.RMT,
             (peripherals.RMT_CH0, peripherals.RMT_CH1),
             Driver::new(driver_uart),
+            matches!(
+                restart_reason,
+                RestartReason::Watchdog | RestartReason::Panic
+            ),
         )
         .expect("the motor task is spawned only once"),
     );

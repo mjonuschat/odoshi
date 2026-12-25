@@ -15,15 +15,16 @@ use esp_hal::gpio::{Level as PinLevel, Output};
 use esp_hal::peripherals::{RMT, RMT_CH0, RMT_CH1};
 use esp_hal::rmt::{PulseCode, Rmt, RmtConfig, TxChannel, TxConfig};
 use esp_hal::time::Rate;
-use odoshi::feeder::{Action, Feeder, Note, Notes, State};
+use odoshi::feeder::{Action, Feeder, State, Update};
 use odoshi::input::{Input, Level};
 use odoshi::motion::{BURST_STEPS, InputSample, MoveError, STEP_PERIOD_US, inputs_fresh};
 use odoshi::report::{Event, EventKind};
+use odoshi::screen::{Screen, View};
 use odoshi::tmc2209::Register;
 
 use crate::buzzer::BEEP;
 use crate::driver::Driver;
-use crate::{output, storage};
+use crate::{display, output, storage};
 
 /// The latest input sample. `sampled_us` is 0 until the first real one.
 pub static INPUTS: Mutex<CriticalSectionRawMutex, Cell<InputSample>> =
@@ -57,6 +58,9 @@ const PROGRESS_PERIOD: Duration = Duration::from_millis(100);
 /// stretch it much past that.
 const HEALTH_PERIOD: Duration = Duration::from_millis(90);
 
+/// Time between two checks for 24 V while the motor is off.
+const POWER_CHECK_PERIOD: Duration = Duration::from_secs(2);
+
 const STEP_HIGH_US: u16 = 10;
 
 const STEP: PulseCode = PulseCode::new(
@@ -67,6 +71,8 @@ const STEP: PulseCode = PulseCode::new(
 );
 
 /// Reports whether the driver answers, then does what the feeder says.
+///
+/// `crashed` says that this start follows a hang or a crash.
 #[embassy_executor::task]
 pub async fn motor_task(
     enable: Output<'static>,
@@ -76,6 +82,7 @@ pub async fn motor_task(
     // Two channels, because a burst needs the memory of both.
     rmt_channels: (RMT_CH0<'static>, RMT_CH1<'static>),
     driver: Driver,
+    crashed: bool,
 ) {
     let rmt = Rmt::new(rmt, RmtConfig::default())
         .expect("the default RMT clock is valid")
@@ -101,16 +108,35 @@ pub async fn motor_task(
     while latest_inputs().sampled_us == 0 {
         Timer::after(CHECK_PERIOD).await;
     }
-    let watcher = FeederWatcher::new(latest_inputs());
+    let watcher = FeederWatcher::new(latest_inputs(), crashed);
+    if !answers {
+        watcher.screen.borrow_mut().power_lost(now_ms());
+    }
     loop {
-        watcher.until_on().await;
+        // Dropping an unfinished check lets the motor start at once.
+        select(watcher.until_on(), check_power(&watcher, &mut motor.driver)).await;
         motor.run(&watcher).await;
     }
 }
 
+/// Checks for 24 V again and again, for as long as the motor is off.
+async fn check_power(watcher: &FeederWatcher, driver: &mut Driver) -> Infallible {
+    loop {
+        Timer::after(POWER_CHECK_PERIOD).await;
+        let answers = driver.read(Register::Ioin).await.is_ok();
+        watcher.power_checked(answers);
+    }
+}
+
+/// An update that is still to be reported.
+struct Pending {
+    now_ms: u64,
+    update: Update,
+}
+
 /// What is left to report after an update with the action at [`Action::Off`].
 struct Stop {
-    notes: Notes,
+    pending: Pending,
     /// When the button press was accepted, if one turned the action to `Off` in this update.
     pressed_us: Option<u64>,
 }
@@ -120,14 +146,21 @@ struct Stop {
 /// One of the `until_…` methods runs at any time, so the feeder never misses an input.
 struct FeederWatcher {
     feeder: RefCell<Feeder>,
+    screen: RefCell<Screen>,
+    /// What the display was last told to show.
+    shown: Cell<Option<View>>,
     /// The sample of the last update.
     seen: Cell<InputSample>,
 }
 
 impl FeederWatcher {
-    fn new(sample: InputSample) -> FeederWatcher {
+    fn new(sample: InputSample, crashed: bool) -> FeederWatcher {
+        let feeder = Feeder::new(&sample);
+        let screen = Screen::new(now_ms(), feeder.state(), crashed);
         FeederWatcher {
-            feeder: RefCell::new(Feeder::new(&sample)),
+            feeder: RefCell::new(feeder),
+            screen: RefCell::new(screen),
+            shown: Cell::new(None),
             seen: Cell::new(sample),
         }
     }
@@ -143,7 +176,7 @@ impl FeederWatcher {
 
     async fn until_on(&self) {
         while let Some(stop) = self.update() {
-            self.report(&stop.notes);
+            self.report(&stop.pending);
             Timer::after(CHECK_PERIOD).await;
         }
     }
@@ -178,13 +211,12 @@ impl FeederWatcher {
         let sample = latest_inputs();
         let before = self.seen.replace(sample);
         let was_off = self.action() == Action::Off;
-        let notes = self
-            .feeder
-            .borrow_mut()
-            .update(Instant::now().as_millis(), &sample, true)
-            .notes;
+        let now_ms = now_ms();
+        let awake = self.screen.borrow().awake(now_ms);
+        let update = self.feeder.borrow_mut().update(now_ms, &sample, awake);
+        let pending = Pending { now_ms, update };
         if self.action() != Action::Off {
-            self.report(&notes);
+            self.report(&pending);
             return None;
         }
         let pressed = [Input::Load, Input::Retract].into_iter().any(|button| {
@@ -192,31 +224,55 @@ impl FeederWatcher {
             (level(&before), level(&sample)) == (Level::High, Level::Low)
         });
         Some(Stop {
-            notes,
+            pending,
             pressed_us: (pressed && !was_off).then_some(sample.changed_us),
         })
     }
 
     /// Ends what the feeder was doing because of `error`. The motor must already be off.
     fn fail(&self, error: MoveError) {
-        let now_ms = Instant::now().as_millis();
-        let notes = self
+        let now_ms = now_ms();
+        let update = self
             .feeder
             .borrow_mut()
-            .failed(now_ms, &latest_inputs(), error)
-            .notes;
-        self.report(&notes);
+            .failed(now_ms, &latest_inputs(), error);
+        if matches!(error, MoveError::NotAnswering | MoveError::Restarted) {
+            self.screen.borrow_mut().power_lost(now_ms);
+        }
+        self.report(&Pending { now_ms, update });
     }
 
-    fn report(&self, notes: &[Note]) {
-        for &note in notes {
+    /// Records whether the driver answered, which it does only with 24 V.
+    fn power_checked(&self, answered: bool) {
+        let change = self.screen.borrow_mut().power_check(now_ms(), answered);
+        if let Some(answers) = change {
+            emit_now(EventKind::DriverCheck { answers });
+        }
+    }
+
+    /// Reports an update and passes it on to the display. If the motor is to be off, it must
+    /// already be off.
+    fn report(&self, pending: &Pending) {
+        let Pending { now_ms, update } = pending;
+        for &note in &update.notes {
             emit_now(EventKind::Feeder(note));
             if note.beeps() {
                 BEEP.signal(());
             }
         }
-        let automatic = self.feeder.borrow().state() == State::Automatic;
-        QUIET.store(automatic, Ordering::Relaxed);
+        let feeder = self.feeder.borrow();
+        QUIET.store(feeder.state() == State::Automatic, Ordering::Relaxed);
+
+        let mut screen = self.screen.borrow_mut();
+        screen.update(*now_ms, feeder.state(), update);
+        let filament = |input: Input| self.seen.get().settled[input as usize] == Level::High;
+        let view = screen.awake(*now_ms).then(|| {
+            let (inlet, gear) = (filament(Input::Inlet1), filament(Input::Inlet2));
+            screen.view(inlet, gear, feeder.buffer())
+        });
+        if self.shown.replace(view) != view {
+            display::SHOW.signal(view);
+        }
     }
 }
 
@@ -236,10 +292,13 @@ impl Motor<'_> {
             while !storage::all_stored() {
                 Timer::after(CHECK_PERIOD).await;
             }
-            self.driver.configure().await
+            self.driver.configure().await?;
+            // The checks pause while the motor runs, so this is what ends a report of missing 24 V.
+            watcher.power_checked(true);
+            Ok(())
         };
         match select(watcher.until_off(), preparing).await {
-            Either::First(stop) => watcher.report(&stop.notes),
+            Either::First(stop) => watcher.report(&stop.pending),
             Either::Second(Err(error)) => watcher.fail(error),
             Either::Second(Ok(())) => self.run_powered(watcher).await,
         }
@@ -252,7 +311,7 @@ impl Motor<'_> {
         // switching on waits, so this is the last chance to see it.
         match watcher.update_powered() {
             Ok(None) => {}
-            Ok(Some(stop)) => return watcher.report(&stop.notes),
+            Ok(Some(stop)) => return watcher.report(&stop.pending),
             Err(error) => return watcher.fail(error),
         }
 
@@ -277,7 +336,7 @@ impl Motor<'_> {
 
         match ended {
             Either3::First(Ok(stop)) => {
-                watcher.report(&stop.notes);
+                watcher.report(&stop.pending);
                 if let Some(pressed_us) = stop.pressed_us {
                     emit_now(EventKind::MotorOff {
                         after_us: off_us.saturating_sub(pressed_us) as u32,
@@ -318,6 +377,10 @@ impl Drop for MotorPower<'_> {
     fn drop(&mut self) {
         self.off();
     }
+}
+
+fn now_ms() -> u64 {
+    Instant::now().as_millis()
 }
 
 fn latest_inputs() -> InputSample {

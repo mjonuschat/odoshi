@@ -15,6 +15,7 @@ pub mod screen;
 pub mod setup;
 pub mod tmc2209;
 pub mod watcher;
+pub mod web;
 
 /// First line sent after start-up.
 pub const START_LINE: &str = concat!("odoshi ", env!("CARGO_PKG_VERSION"), " screen\r\n");

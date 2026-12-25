@@ -15,7 +15,10 @@ const UM_PER_TURN: u32 = 24_810;
 pub const BURST_STEPS: u16 = 50;
 
 /// Oldest input sample that may be trusted while the motor is powered.
-const MAX_SAMPLE_AGE_US: u64 = 10_000;
+///
+/// The motor moves filament by at most 2 mm in this time, and the buffer keeps room for more. A
+/// tighter limit would end a print over a hiccup that does no harm.
+const MAX_SAMPLE_AGE_US: u64 = 100_000;
 
 /// Oldest motor progress that still lets the watchdog be fed while the motor is on.
 const MAX_PROGRESS_AGE_MS: u32 = 500;
@@ -78,14 +81,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn samples_are_fresh_for_ten_milliseconds() {
+    fn samples_are_fresh_for_a_tenth_of_a_second() {
         let sample = InputSample {
             sampled_us: 1_000_000,
             changed_us: 0,
             settled: [Level::High; Input::COUNT],
         };
-        assert!(inputs_fresh(1_010_000, &sample));
-        assert!(!inputs_fresh(1_010_001, &sample));
+        assert!(inputs_fresh(1_100_000, &sample));
+        assert!(!inputs_fresh(1_100_001, &sample));
         assert!(inputs_fresh(999_999, &sample));
     }
 

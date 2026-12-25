@@ -238,6 +238,8 @@ impl FeederWatcher {
         let now_ms = now_ms();
         let awake = self.screen.borrow().awake(now_ms);
         self.hear_printer(now_ms);
+        let keep_end = self.pause.borrow().keep_end(printer::spool_end());
+        self.feeder.borrow_mut().set_keep_end(keep_end);
         let update = self.feeder.borrow_mut().update(now_ms, &sample, awake);
         self.watch_print(&sample, &update);
         let pending = Pending {

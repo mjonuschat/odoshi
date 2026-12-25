@@ -201,6 +201,19 @@ enum Mode {
     Eject {
         limit: u32,
     },
+    /// The end of an empty spool is held in the gear.
+    EndHeld {
+        /// Since when neither inlet has seen filament.
+        gone_ms: Option<u64>,
+    },
+    /// Pushing the held end into the tube, until it has passed Inlet 2.
+    Push,
+    /// Feeding it the rest of the way out of the gear.
+    PushTail,
+    /// Pulling the held end, which the printer has let go of, out of the back.
+    PullEnd {
+        limit: u32,
+    },
 }
 
 /// A new press, by the buttons that are down.
@@ -222,6 +235,8 @@ pub struct Feeder {
     /// Outlet levels of the previous sample.
     outlet1: Level,
     outlet2: Level,
+    /// The end of an empty spool is to stay in the gear.
+    keep_end: bool,
     /// Comb pulses since the buffer was last seen to reach rest.
     pulses: u32,
     short_holds: u8,
@@ -239,6 +254,7 @@ impl Feeder {
             armed: false,
             outlet1: level(sample, Input::Outlet1),
             outlet2: level(sample, Input::Outlet2),
+            keep_end: false,
             pulses: 0,
             short_holds: 0,
             fed: 0,
@@ -273,6 +289,11 @@ impl Feeder {
         }
     }
 
+    /// Sets whether the end of an empty spool is to stay in the gear.
+    pub fn set_keep_end(&mut self, keep: bool) {
+        self.keep_end = keep;
+    }
+
     /// Counts `steps` that are about to be sent, or were just sent, for the current action.
     pub fn moved(&mut self, steps: u16) {
         self.distance = self.distance.saturating_add(u32::from(steps));
@@ -286,8 +307,12 @@ impl Feeder {
         // A press in this sample was meant to stop the motor. It must not start it again.
         let pressed = self.observe(sample).is_some();
         let reason = Note::GaveUp(Problem::Motor(error));
+        let mode = match self.mode {
+            Mode::EndHeld { .. } | Mode::Push | Mode::PushTail | Mode::PullEnd { .. } => END_HELD,
+            _ => idle(sample),
+        };
         Update {
-            notes: self.enter(now_ms, idle(sample), Some(reason)),
+            notes: self.enter(now_ms, mode, Some(reason)),
             pressed,
         }
     }
@@ -295,14 +320,19 @@ impl Feeder {
     /// What the motor should do now.
     pub fn action(&self) -> Action {
         match self.mode {
-            Mode::Empty { .. } | Mode::Ready => Action::Off,
+            Mode::Empty { .. } | Mode::Ready | Mode::EndHeld { .. } => Action::Off,
             Mode::Arrived { .. } | Mode::Hold { .. } | Mode::Settle { .. } => Action::Hold,
             Mode::Parking { .. }
             | Mode::Loading
             | Mode::Fill
             | Mode::FeedOut { .. }
-            | Mode::Probe { .. } => Action::Feed,
-            Mode::EmptyBuffer { .. } | Mode::Slack { .. } | Mode::Eject { .. } => Action::PullBack,
+            | Mode::Probe { .. }
+            | Mode::Push
+            | Mode::PushTail => Action::Feed,
+            Mode::EmptyBuffer { .. }
+            | Mode::Slack { .. }
+            | Mode::Eject { .. }
+            | Mode::PullEnd { .. } => Action::PullBack,
         }
     }
 
@@ -312,15 +342,19 @@ impl Feeder {
             Mode::Empty { .. } => State::Empty,
             Mode::Parking { .. } => State::Parking,
             Mode::Ready => State::Ready,
-            Mode::Loading | Mode::Arrived { .. } | Mode::FeedOut { automatic: false } => {
-                State::Loading
-            }
+            Mode::Loading
+            | Mode::Arrived { .. }
+            | Mode::FeedOut { automatic: false }
+            | Mode::Push
+            | Mode::PushTail => State::Loading,
             Mode::Fill | Mode::Hold { .. } | Mode::FeedOut { automatic: true } => State::Automatic,
             Mode::EmptyBuffer { .. }
             | Mode::Slack { .. }
             | Mode::Probe { .. }
             | Mode::Settle { .. }
-            | Mode::Eject { .. } => State::Unloading,
+            | Mode::Eject { .. }
+            | Mode::PullEnd { .. } => State::Unloading,
+            Mode::EndHeld { .. } => State::EndHeld,
         }
     }
 
@@ -380,6 +414,16 @@ impl Feeder {
             (Mode::Ready, Press::Retract) => unloading(false, at_rest),
             (Mode::Fill | Mode::Hold { .. }, Press::Retract) => unloading(true, at_rest),
             (Mode::FeedOut { .. }, _) => Mode::Empty { inserted_ms: None },
+            (Mode::EndHeld { .. }, Press::Both) => return None,
+            (Mode::EndHeld { .. }, Press::Load) => Mode::Push,
+            // The printer has let go once it has pushed the end back to Inlet 1.
+            (Mode::EndHeld { .. }, Press::Retract) if high(sample, Input::Inlet1) => {
+                Mode::PullEnd { limit: EJECT_STEPS }
+            }
+            (Mode::EndHeld { .. }, Press::Retract) => {
+                return Some((END_HELD, Some(Note::HeldByPrinter)));
+            }
+            (Mode::Push | Mode::PushTail | Mode::PullEnd { .. }, _) => END_HELD,
             _ => Mode::Ready,
         };
         Some((mode, None))
@@ -416,6 +460,11 @@ impl Feeder {
             Mode::Parking { then_load: true } if inlet2 => go(Mode::Loading),
             Mode::Parking { then_load: false } if inlet2 => go(Mode::Ready),
             Mode::Parking { .. } if self.distance >= PARKING_STEPS => give_up(Problem::NotGripped),
+            Mode::Loading | Mode::Arrived { .. } | Mode::Fill | Mode::Hold { .. }
+                if self.keep_end && !inlet1 && inlet2 =>
+            {
+                Some((END_HELD, Some(Note::EndHeld)))
+            }
             Mode::Loading | Mode::Arrived { .. } if spool_ended => {
                 go(Mode::FeedOut { automatic: false })
             }
@@ -496,6 +545,41 @@ impl Feeder {
                 }
                 None
             }
+            Mode::EndHeld { .. } if !spool_ended => {
+                self.mode = END_HELD;
+                None
+            }
+            Mode::EndHeld { gone_ms } => {
+                let since_ms = gone_ms.unwrap_or(now_ms);
+                if now_ms - since_ms >= INSERTED_MS {
+                    return go(Mode::Empty { inserted_ms: None });
+                }
+                self.mode = Mode::EndHeld {
+                    gone_ms: Some(since_ms),
+                };
+                None
+            }
+            Mode::Push if !inlet2 => go(Mode::PushTail),
+            Mode::Push if self.distance >= PARKING_STEPS => {
+                Some((END_HELD, Some(Note::GaveUp(Problem::NotGripped))))
+            }
+            Mode::PushTail if self.distance >= TAIL_STEPS => go(Mode::Empty { inserted_ms: None }),
+            Mode::PullEnd { limit } => {
+                if self.distance >= limit {
+                    // As for `Eject`.
+                    return match (inlet1, inlet2) {
+                        (false, false) => go(Mode::Empty { inserted_ms: None }),
+                        (true, false) => Some((Mode::Ready, Some(Note::PullOut))),
+                        (_, true) => Some((END_HELD, Some(Note::GaveUp(Problem::NotEjected)))),
+                    };
+                }
+                if !inlet2 {
+                    // As for `Eject`, the first of these limits stays.
+                    let limit = limit.min(self.distance + EJECT_PAST_GEAR_STEPS);
+                    self.mode = Mode::PullEnd { limit };
+                }
+                None
+            }
             _ => None,
         }
     }
@@ -541,6 +625,9 @@ impl Feeder {
         }
     }
 }
+
+/// Holding the end, with a filament still seen at one of the inlets.
+const END_HELD: Mode = Mode::EndHeld { gone_ms: None };
 
 /// The mode without any movement that fits the filament at Inlet 1.
 fn idle(sample: &InputSample) -> Mode {
@@ -1108,6 +1195,167 @@ mod tests {
         s.run(60_000);
         assert_eq!((s.gave_up(), s.feeder.state()), (None, State::Automatic));
         assert!(!s.has(Note::SpoolEmpty));
+    }
+
+    /// A feeder that keeps the end of the spool, which has just passed Inlet 1.
+    fn held() -> Sim {
+        let mut s = Sim::new();
+        s.automatic();
+        s.feeder.set_keep_end(true);
+        s.printer = |_| 0.005;
+        s.tail = -20.0;
+        s.run_until_state(State::EndHeld);
+        s.printer = |_| 0.0;
+        s
+    }
+
+    fn held_and_off(s: &Sim) {
+        assert_eq!(
+            (s.feeder.state(), s.feeder.action()),
+            (State::EndHeld, Action::Off)
+        );
+    }
+
+    #[test]
+    fn the_end_stays_in_the_gear() {
+        for during_loading in [false, true] {
+            let mut s = Sim::new();
+            if during_loading {
+                s.insert();
+                s.run(2_000);
+                s.press(Button::Load);
+                s.feeder.set_keep_end(true);
+                s.tail = -20.0;
+                s.run_until_state(State::EndHeld);
+            } else {
+                s = held();
+            }
+            held_and_off(&s);
+            assert!((-9.5..-8.0).contains(&s.tail), "{}", s.tail);
+            assert!(s.has(Note::EndHeld) && Note::EndHeld.beeps());
+            assert!(!s.has(Note::SpoolEmpty));
+            s.run(60_000);
+            held_and_off(&s);
+        }
+    }
+
+    #[test]
+    fn retract_does_nothing_until_the_printer_has_unloaded() {
+        let mut s = held();
+        let pulled = s.pulled;
+        s.press(Button::Retract);
+        held_and_off(&s);
+        assert_eq!(s.pulled, pulled);
+        assert!(s.has(Note::HeldByPrinter));
+    }
+
+    #[test]
+    fn retract_pulls_the_unloaded_remnant_out() {
+        let mut s = held();
+        s.tail = -40.0;
+        s.run(5_000);
+        held_and_off(&s); // Inlet 1 alone starts nothing
+        s.press(Button::Retract);
+        assert_eq!(s.feeder.state(), State::Unloading);
+        s.run_until_state(State::Empty);
+        assert!((-51.0..-49.0).contains(&s.tip), "{}", s.tip);
+        assert_eq!(s.gave_up(), None);
+    }
+
+    #[test]
+    fn a_remnant_that_will_not_come_out_is_reported() {
+        let mut s = held();
+        s.tail = -40.0;
+        s.press(Button::Retract);
+        s.run_until("stuck far up the tube", |s| s.tip < 300.0);
+        s.grips = false;
+        s.run_until_state(State::EndHeld);
+        assert_eq!(s.gave_up(), Some(Problem::NotEjected));
+        held_and_off(&s);
+    }
+
+    #[test]
+    fn a_remnant_end_behind_the_gear_is_for_the_user_to_pull_out() {
+        let mut s = held();
+        s.tail = -40.0;
+        s.lets_go = true;
+        s.press(Button::Retract);
+        s.run_until_state(State::Ready);
+        assert!(s.has(Note::PullOut));
+        assert_eq!(s.gave_up(), None);
+    }
+
+    #[test]
+    fn load_pushes_the_end_into_the_tube() {
+        let mut s = held();
+        s.press(Button::Load);
+        assert_eq!(s.feeder.state(), State::Loading);
+        s.run_until_state(State::Empty);
+        assert!((10.0..10.6).contains(&s.tail), "{}", s.tail);
+        assert!(!s.has(Note::SpoolEmpty));
+    }
+
+    #[test]
+    fn a_push_that_moves_nothing_gives_up() {
+        let mut s = held();
+        s.grips = false;
+        let fed = s.fed;
+        s.press(Button::Load);
+        s.run_until_state(State::EndHeld);
+        assert_eq!(s.gave_up(), Some(Problem::NotGripped));
+        assert!(
+            (50.0..50.4).contains(&mm(s.fed - fed)),
+            "{}",
+            mm(s.fed - fed)
+        );
+    }
+
+    #[test]
+    fn a_button_stops_a_move_and_the_end_stays_held() {
+        for start in [Button::Load, Button::Retract] {
+            let mut s = held();
+            if matches!(start, Button::Retract) {
+                s.tail = -40.0;
+            }
+            s.pressed[start as usize] = true;
+            s.run(20);
+            s.pressed[start as usize] = false;
+            s.run(20);
+            assert_ne!(s.feeder.action(), Action::Off);
+            s.press(Button::Load);
+            held_and_off(&s);
+        }
+    }
+
+    #[test]
+    fn a_motor_failure_keeps_the_end_held() {
+        for start in [None, Some(Button::Load), Some(Button::Retract)] {
+            let mut s = held();
+            if let Some(start) = start {
+                s.tail = -40.0 * f64::from(u8::from(matches!(start, Button::Retract))) - 9.0;
+                s.pressed[start as usize] = true;
+                s.run(20);
+                s.pressed[start as usize] = false;
+            }
+            let sample = s.sample();
+            let update = s.feeder.failed(s.now_ms, &sample, MoveError::Fault);
+            assert!(
+                update
+                    .notes
+                    .contains(&Note::GaveUp(Problem::Motor(MoveError::Fault)))
+            );
+            held_and_off(&s);
+        }
+    }
+
+    #[test]
+    fn an_end_gone_from_both_sensors_is_forgotten() {
+        let mut s = held();
+        s.tail = 20.0;
+        s.run(499);
+        held_and_off(&s);
+        s.run(2);
+        assert_eq!(s.feeder.state(), State::Empty);
     }
 
     #[test]

@@ -160,7 +160,12 @@ impl Screen {
             State::Parking | State::Loading => "LOADING",
             State::Automatic => "FEEDING",
             State::Unloading => "UNLOADING",
-            State::EndHeld => "SPOOL EMPTY",
+            State::EndHeld => {
+                return View::Message {
+                    title: "SPOOL EMPTY",
+                    lines: ["Unload at printer", "then tap Retract"],
+                };
+            }
         };
         View::Status {
             title,
@@ -237,6 +242,7 @@ pub fn every_view() -> impl Iterator<Item = View> {
         (State::Loading, true, true, 0),
         (State::Automatic, true, true, 3),
         (State::Unloading, true, false, 5),
+        (State::EndHeld, false, true, 0),
     ];
     let status = states
         .map(|(state, inlet, gear, buffer)| Screen::new(0, state, false).view(inlet, gear, buffer));
@@ -553,5 +559,17 @@ mod tests {
         assert_eq!(s.power_check(1, false), None);
         assert_eq!(s.power_check(2, true), Some(true));
         assert_eq!(title(&s), "READY");
+    }
+
+    #[test]
+    fn the_held_end_shows_what_to_do() {
+        let screen = Screen::new(0, State::EndHeld, false);
+        assert_eq!(
+            screen.view(false, true, 0),
+            View::Message {
+                title: "SPOOL EMPTY",
+                lines: ["Unload at printer", "then tap Retract"],
+            }
+        );
     }
 }

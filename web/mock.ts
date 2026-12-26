@@ -18,6 +18,11 @@ const STATES: Record<string, object> = {
   ready: { state: "ready", title: "READY", ...sensors(true, true, 0) },
   loading: { state: "loading", title: "LOADING", ...sensors(true, true, 1) },
   feeding: { state: "automatic", title: "FEEDING", ...sensors(true, true, 4) },
+  "no-printer": {
+    state: "automatic",
+    title: "FEEDING",
+    ...sensors(true, true, 3),
+  },
   unloading: {
     state: "unloading",
     title: "UNLOADING",
@@ -50,7 +55,9 @@ export function mock(): Plugin {
         const name = page.searchParams.get("mock")
         const answers: Record<string, object | undefined> = {
           "/status": name ? STATES[name] : undefined,
-          "/settings.json": name ? { link: "connected" } : undefined,
+          "/settings.json": name
+            ? { link: name === "no-printer" ? "not reachable" : "connected" }
+            : undefined,
         }
         const answer = answers[request.url ?? ""]
         if (name === "gone" && request.url === "/status") {

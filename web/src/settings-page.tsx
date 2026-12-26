@@ -168,11 +168,11 @@ export function SettingsPage() {
               )}
             </Section>
 
-            <Section title="Motor">
+            <Section title="Feeding">
               <Toggle
                 id="release"
                 label="Let go when the printer is idle and cold"
-                note="The motor holds the filament until then"
+                note="Until then, the feeder keeps a grip on the filament"
                 checked={draft.release}
                 onChange={(release) => change({ release })}
               />

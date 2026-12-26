@@ -6,11 +6,8 @@ use crate::feeder::State;
 use crate::screen::View;
 use crate::setup::{JoinError, Name, SetupView};
 
-/// The page for Wi-Fi setup. Served only in the feeder's own Wi-Fi.
-pub const SETUP_PAGE: &str = include_str!("pages/setup.html");
-
-/// The page for the status, the settings and updates, which shows the one that its address asks
-/// for. Served in the home network.
+/// The page for the status, the settings, updates and Wi-Fi setup, which shows the one that its
+/// address asks for.
 ///
 /// Compressed with gzip. Built from `web/` by `scripts/build-web.sh`.
 pub const APP_PAGE: &[u8] = include_bytes!("pages/app.html.gz");
@@ -413,13 +410,6 @@ mod tests {
             ),
         ] {
             assert_eq!(parsed(|out| setup_json(view.as_ref(), out)), expected);
-        }
-    }
-
-    #[test]
-    fn the_setup_page_loads_nothing_from_elsewhere() {
-        for forbidden in ["http:", "https:", "src=", "@import", "innerHTML"] {
-            assert!(!SETUP_PAGE.contains(forbidden), "{forbidden}");
         }
     }
 }

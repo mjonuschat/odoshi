@@ -9,19 +9,21 @@ use embassy_net::{Ipv4Cidr, Runner, Stack, StackResources, StaticConfigV4};
 use embassy_time::{Duration, Timer, with_timeout};
 use esp_radio::wifi::Interface;
 use leasehund::DhcpServer;
-use odoshi::code::PAGE_URL;
+use odoshi::code::SETUP_URL;
 #[cfg(feature = "no-feed-test")]
 use odoshi::feeder::State;
 #[cfg(feature = "no-feed-test")]
 use odoshi::moonraker::PrintState;
 use odoshi::settings::settings_json;
 use odoshi::web::{
-    APP_PAGE, MAX_FORM, Network, SETUP_PAGE, TOUCH_ICON, networks_json, setup_json, status_json,
+    APP_PAGE, MAX_FORM, Network, TOUCH_ICON, networks_json, setup_json, status_json,
 };
 use picoserve::request::{Path, Request};
 use picoserve::response::fs::File;
 use picoserve::response::{Content, IntoResponse, Redirect, Response, ResponseWriter, StatusCode};
-use picoserve::routing::{PathRouterService, get, get_service, post};
+#[cfg(feature = "no-feed-test")]
+use picoserve::routing::post;
+use picoserve::routing::{PathRouterService, get, get_service};
 use picoserve::{ResponseSent, Router, Timeouts};
 use static_cell::StaticCell;
 
@@ -134,7 +136,6 @@ pub async fn dns_task(stack: Stack<'static>) {
 #[embassy_executor::task(pool_size = SERVERS)]
 pub async fn setup_server(stack: Stack<'static>) {
     let app = Router::from_service(ToSetupPage)
-        .route("/", get(async || page(SETUP_PAGE)))
         .route(
             "/networks",
             get(async || networks()).post(async || {
@@ -144,7 +145,10 @@ pub async fn setup_server(stack: Stack<'static>) {
                 networks()
             }),
         )
-        .route("/wifi", post(async |form: Form| join(&form)))
+        .route(
+            "/wifi",
+            get_service(app_page()).post(async |form: Form| join(&form)),
+        )
         .route(
             "/setup",
             get(async || {
@@ -158,12 +162,7 @@ pub async fn setup_server(stack: Stack<'static>) {
 /// Serves the status and the settings. For the home network.
 #[embassy_executor::task(pool_size = SERVERS)]
 pub async fn status_server(stack: Stack<'static>) {
-    // The browser asks whether its copy is still good, and gets the page only if it is not.
-    let app_page = File::with_content_type_and_headers(
-        File::MIME_HTML,
-        APP_PAGE,
-        &[("Content-Encoding", "gzip"), ("Cache-Control", "no-cache")],
-    );
+    let app_page = app_page();
     let app = Router::new()
         .route("/", get_service(app_page.clone()))
         .route(
@@ -225,10 +224,14 @@ async fn serve<P: picoserve::routing::PathRouter>(app: &Router<P>, stack: Stack<
         .await;
 }
 
-fn page(html: &'static str) -> impl IntoResponse {
-    Response::ok(html)
-        .with_content_type("text/html; charset=utf-8")
-        .with_header("Cache-Control", "no-store")
+/// The page, which shows what its address asks for. The browser asks whether its copy is still good,
+/// and gets the page only if it is not.
+fn app_page() -> File {
+    File::with_content_type_and_headers(
+        File::MIME_HTML,
+        APP_PAGE,
+        &[("Content-Encoding", "gzip"), ("Cache-Control", "no-cache")],
+    )
 }
 
 /// Something that is written as JSON while it is sent, so that it needs no buffer.
@@ -308,7 +311,7 @@ impl PathRouterService for ToSetupPage {
         request: Request<'_, R>,
         response_writer: W,
     ) -> Result<ResponseSent, W::Error> {
-        Redirect::to(PAGE_URL)
+        Redirect::to(SETUP_URL)
             .write_to(request.body_connection.finalize().await?, response_writer)
             .await
     }

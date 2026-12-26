@@ -7,6 +7,9 @@ use qrcodegen_no_heap::{QrCode, QrCodeEcc, Version};
 /// Address of the feeder in its own Wi-Fi.
 pub const PAGE_URL: &str = "http://192.168.33.1";
 
+/// Where every other address in the feeder's own Wi-Fi leads.
+pub const SETUP_URL: &str = "http://192.168.33.1/wifi";
+
 /// Characters of the password, without those that look alike.
 const ALPHABET: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
 

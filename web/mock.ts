@@ -51,6 +51,22 @@ const SETTINGS = {
   heated_only: false,
 }
 
+const NETWORKS = [
+  { name: "Workshop", locked: true, signal: -48 },
+  { name: "Home 2.4 GHz", locked: true, signal: -67 },
+  { name: "Guests", locked: false, signal: -82 },
+]
+
+/** How the last try in Wi-Fi setup goes. The password "wrongpassword" is refused. */
+let attempt = { since: 0, password: "" }
+
+function setup() {
+  if (Date.now() - attempt.since < 2500) return { stage: "connecting" }
+  return attempt.password === "wrongpassword"
+    ? { stage: "failed", reason: "password" }
+    : { stage: "connected", address: "192.168.1.42" }
+}
+
 /** For the dev server: a page opened with `?mock=feeding` gets that state instead of the feeder's. */
 export function mock(): Plugin {
   return {
@@ -67,6 +83,8 @@ export function mock(): Plugin {
                 link: name === "no-printer" ? "not reachable" : "connected",
               }
             : undefined,
+          "/networks": name ? { networks: NETWORKS } : undefined,
+          "/setup": name ? setup() : undefined,
         }
         const answer = answers[request.url ?? ""]
         if (name === "gone" && request.url === "/status") {
@@ -74,7 +92,19 @@ export function mock(): Plugin {
           return response.end()
         }
         if (name && request.url === "/version") return response.end("0.6.0")
-        if (name && request.method === "POST") {
+        if (name && request.url === "/wifi" && request.method === "POST") {
+          let body = ""
+          request.on("data", (part) => (body += part))
+          request.on("end", () => {
+            const password = new URLSearchParams(body).get("password") ?? ""
+            attempt = { since: Date.now(), password }
+            const short = password.length > 0 && password.length < 8
+            response.statusCode = short ? 400 : 200
+            response.end()
+          })
+          return
+        }
+        if (name && request.method === "POST" && request.url !== "/networks") {
           request.resume()
           request.on("end", () => setTimeout(() => response.end(), 1000))
           return

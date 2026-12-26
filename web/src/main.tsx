@@ -5,6 +5,7 @@ import "./index.css"
 import { SettingsPage } from "@/settings-page"
 import { StatusPage } from "@/status-page"
 import { UpdatePage } from "@/update-page"
+import { WifiPage } from "@/wifi-page"
 
 function Page() {
   switch (location.pathname) {
@@ -12,6 +13,8 @@ function Page() {
       return <SettingsPage />
     case "/update":
       return <UpdatePage />
+    case "/wifi":
+      return <WifiPage />
     default:
       return <StatusPage />
   }

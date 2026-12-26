@@ -4,21 +4,24 @@ import type { ReactNode } from "react"
 import { Logo } from "@/components/logo"
 import { cn } from "@/lib/utils"
 
-export function Header() {
+/** Without `links` in the feeder's own Wi-Fi, which has none of the other pages. */
+export function Header({ links = true }: { links?: boolean }) {
   return (
     <header className="flex h-16 items-center justify-between">
       <a href="/" className="flex items-center gap-2.5 py-2 font-title text-lg">
         <Logo />
         odoshi
       </a>
-      <nav className="flex gap-5 text-sm">
-        <NavLink href="/settings" icon={Settings2}>
-          Settings
-        </NavLink>
-        <NavLink href="/update" icon={Download}>
-          Update
-        </NavLink>
-      </nav>
+      {links && (
+        <nav className="flex gap-5 text-sm">
+          <NavLink href="/settings" icon={Settings2}>
+            Settings
+          </NavLink>
+          <NavLink href="/update" icon={Download}>
+            Update
+          </NavLink>
+        </nav>
+      )}
     </header>
   )
 }

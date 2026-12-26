@@ -3,6 +3,7 @@
 use core::fmt::{self, Debug, Formatter, Write};
 
 use crate::feeder::State;
+use crate::pause::Print;
 use crate::screen::View;
 use crate::setup::{JoinError, Name, SetupView};
 
@@ -151,6 +152,8 @@ pub struct Status {
     pub gear: bool,
     /// How full the buffer is, from 0 to 5.
     pub buffer: u8,
+    /// How the print fares, if the feeder has let one down.
+    pub print: Option<Print>,
 }
 
 /// Writes `status` as JSON. Says nothing about the feeder's own Wi-Fi except that it is open.
@@ -189,11 +192,18 @@ pub fn status_json(status: &Status, out: &mut impl Write) -> fmt::Result {
         inlet,
         gear,
         buffer,
+        print,
         ..
     } = status;
+    let print = match print {
+        None => "null",
+        Some(Print::Pausing) => r#""pausing""#,
+        Some(Print::Paused) => r#""paused""#,
+        Some(Print::NotPaused) => r#""not paused""#,
+    };
     write!(
         out,
-        r#"],"inlet":{inlet},"gear":{gear},"buffer":{buffer}}}"#
+        r#"],"inlet":{inlet},"gear":{gear},"buffer":{buffer},"print":{print}}}"#
     )
 }
 
@@ -374,13 +384,33 @@ mod tests {
                 inlet: true,
                 gear: false,
                 buffer: 3,
+                print: None,
             };
             // The sensors are there whatever covers them on the display.
             assert_eq!(
                 parsed(|out| status_json(&status, out)),
                 json!({"state": "ready", "title": title, "lines": lines, "inlet": true,
-                    "gear": false, "buffer": 3})
+                    "gear": false, "buffer": 3, "print": null})
             );
+        }
+    }
+
+    #[test]
+    fn the_status_says_how_the_print_fares() {
+        for (print, name) in [
+            (Print::Pausing, "pausing"),
+            (Print::Paused, "paused"),
+            (Print::NotPaused, "not paused"),
+        ] {
+            let status = Status {
+                state: State::Ready,
+                view: View::Updating { percent: 0 },
+                inlet: false,
+                gear: false,
+                buffer: 0,
+                print: Some(print),
+            };
+            assert_eq!(parsed(|out| status_json(&status, out))["print"], name);
         }
     }
 

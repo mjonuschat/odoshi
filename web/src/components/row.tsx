@@ -1,6 +1,15 @@
-import { Check, type LucideIcon, Minus, Printer, Unplug, X } from "lucide-react"
+import {
+  Check,
+  CirclePause,
+  type LucideIcon,
+  Minus,
+  Printer,
+  Unplug,
+  X,
+} from "lucide-react"
 
 import { Icon } from "@/components/header"
+import type { Status } from "@/lib/feeder"
 import { cn } from "@/lib/utils"
 
 /** An empty sensor is no fault, so only a real problem gets the cross. */
@@ -52,6 +61,23 @@ export function PrinterRow({ link }: { link: string }) {
       icon={link === "connected" ? Printer : Unplug}
       mark={PRINTER_MARKS[link] ?? "bad"}
       value={link}
+    />
+  )
+}
+
+const PRINT_MARKS: Record<NonNullable<Status["print"]>, Mark> = {
+  pausing: "none",
+  paused: "good",
+  "not paused": "bad",
+}
+
+export function PrintRow({ print }: { print: NonNullable<Status["print"]> }) {
+  return (
+    <Row
+      name="Print"
+      icon={CirclePause}
+      mark={PRINT_MARKS[print]}
+      value={print}
     />
   )
 }

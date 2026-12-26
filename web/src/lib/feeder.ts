@@ -17,6 +17,8 @@ export type Status = {
   inlet: boolean
   gear: boolean
   buffer: number
+  /** How the print fares, if the feeder has let one down. */
+  print: "pausing" | "paused" | "not paused" | null
 }
 
 export async function read<T>(path: string): Promise<T> {

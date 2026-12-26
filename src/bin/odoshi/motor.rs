@@ -50,6 +50,7 @@ pub static STATUS: Mutex<CriticalSectionRawMutex, RefCell<Status>> =
         inlet: false,
         gear: false,
         buffer: 0,
+        print: None,
     }));
 
 /// Whether the motor is powered.
@@ -402,14 +403,15 @@ impl FeederWatcher {
         wifi::HOTSPOT_WANTED.store(is_open && awake, Ordering::Relaxed);
 
         let (inlet, gear, buffer) = (inputs.filament, filament(Input::Inlet2), feeder.buffer());
+        let print = self.pause.borrow().print();
         let status = Status {
             state: feeder.state(),
             view: screen.view(inlet, gear, buffer),
             inlet,
             gear,
             buffer,
+            print,
         };
-        let print = self.pause.borrow().print();
         let show = awake.then(|| (status.view.clone(), print, wifi::LINK.lock(Cell::get)));
         STATUS.lock(|shared| {
             if *shared.borrow() != status {

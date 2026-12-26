@@ -14,7 +14,7 @@ import {
 } from "lucide-react"
 
 import { Header, Icon } from "@/components/header"
-import { PrinterRow, Row } from "@/components/row"
+import { PrintRow, PrinterRow, Row } from "@/components/row"
 import { Segments } from "@/components/segments"
 import { type Status, useFeeder } from "@/lib/feeder"
 import { cn } from "@/lib/utils"
@@ -121,6 +121,7 @@ export function StatusPage() {
               />
               <Row name="Gear" icon={Cog} {...filament(status.gear)} />
               {printer && <PrinterRow link={printer} />}
+              {status.print && <PrintRow print={status.print} />}
             </dl>
           </>
         )}

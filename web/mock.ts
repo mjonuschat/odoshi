@@ -5,6 +5,7 @@ const sensors = (inlet: boolean, gear: boolean, buffer: number) => ({
   inlet,
   gear,
   buffer,
+  print: null as string | null,
 })
 const STATES: Record<string, object> = {
   empty: { state: "empty", title: "NO FILAMENT", ...sensors(false, false, 0) },
@@ -26,6 +27,14 @@ const STATES: Record<string, object> = {
     title: "STOPPED",
     ...sensors(true, true, 1),
     lines: ["Buffer not filling", "Check the spool"],
+    print: "paused",
+  },
+  "not-paused": {
+    state: "ready",
+    title: "STOPPED",
+    ...sensors(true, true, 0),
+    lines: ["Buffer not filling", "Check the spool"],
+    print: "not paused",
   },
   "spool-empty": {
     state: "end-held",

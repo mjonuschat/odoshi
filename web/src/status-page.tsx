@@ -1,3 +1,21 @@
+import {
+  ArrowDownToLine,
+  ArrowRightToLine,
+  ChevronsRight,
+  CircleDashed,
+  CircleX,
+  Cog,
+  Columns4,
+  Download,
+  Hand,
+  type LucideIcon,
+  Pause,
+  PlugZap,
+  Printer,
+  Settings2,
+  Undo2,
+  Unplug,
+} from "lucide-react"
 import type { ReactNode } from "react"
 
 import { Segments } from "@/components/segments"
@@ -14,14 +32,43 @@ const ABOUT: Record<Status["state"], string> = {
   "end-held": "Holding the end of the filament",
 }
 
+const STATE_ICONS: Record<Status["state"], LucideIcon> = {
+  empty: CircleDashed,
+  parking: ArrowRightToLine,
+  ready: Pause,
+  loading: ArrowRightToLine,
+  automatic: ChevronsRight,
+  unloading: Undo2,
+  "end-held": CircleDashed,
+}
+
+/** Messages that cover the state and have an icon of their own. */
+const MESSAGE_ICONS: Record<string, LucideIcon> = {
+  STOPPED: CircleX,
+  "NO 24 V": PlugZap,
+  HELD: Hand,
+  "PULL IT OUT": Hand,
+  "NOT READY": Hand,
+  "SPOOL EMPTY": CircleDashed,
+}
+
 /** The feeder writes titles in capitals for its small display. */
 function sentence(title: string) {
   if (title === "NO 24 V") return "No 24 V"
   return title.charAt(0) + title.slice(1).toLowerCase()
 }
 
+/** Joins the lines of the small display. One that goes on in lower case is the same sentence. */
+function text(lines: string[]) {
+  return lines.reduce(
+    (all, line) => all + (/^[a-z]/.test(line) ? " " : ". ") + line
+  )
+}
+
 export function StatusPage() {
   const { status, printer, gone } = useFeeder()
+  const StateIcon =
+    status && (MESSAGE_ICONS[status.title] ?? STATE_ICONS[status.state])
   const stopped = status?.title === "STOPPED" || status?.title === "NO 24 V"
 
   return (
@@ -29,19 +76,30 @@ export function StatusPage() {
       <header className="flex h-16 items-center justify-between">
         <span className="font-title text-lg">odoshi</span>
         <nav className="flex gap-5 text-sm text-muted-foreground">
-          <a className="py-3 hover:text-foreground" href="/settings">
+          <NavLink href="/settings" icon={Settings2}>
             Settings
-          </a>
-          <a className="py-3 hover:text-foreground" href="/update">
+          </NavLink>
+          <NavLink href="/update" icon={Download}>
             Update
-          </a>
+          </NavLink>
         </nav>
       </header>
 
       <main className={cn("pt-10", gone && status && "opacity-40")}>
-        {status && (
+        {status && StateIcon && (
           <>
             <title>{sentence(status.title)}</title>
+            <StateIcon
+              aria-hidden
+              strokeWidth={1.75}
+              className={cn(
+                "mb-5 size-10",
+                // These two are drawn further in than the others.
+                (StateIcon === ChevronsRight || StateIcon === Pause) && "-ml-2",
+                status.state === "automatic" && "text-ring",
+                stopped && "text-destructive"
+              )}
+            />
             <h1
               className={cn(
                 "font-title text-[clamp(2.75rem,13vw,4.75rem)] leading-none",
@@ -51,9 +109,7 @@ export function StatusPage() {
               {sentence(status.title)}
             </h1>
             <p className="mt-4 min-h-14 text-lg text-muted-foreground">
-              {status.lines.length
-                ? status.lines.join(". ")
-                : ABOUT[status.state]}
+              {status.lines.length ? text(status.lines) : ABOUT[status.state]}
             </p>
 
             {status.buffer !== null && (
@@ -63,7 +119,10 @@ export function StatusPage() {
                   label={`Buffer ${status.buffer} of 5`}
                 />
                 <p className="mt-3 flex justify-between text-sm text-muted-foreground">
-                  <span>Buffer</span>
+                  <span className="flex items-center gap-2.5">
+                    <Icon of={Columns4} />
+                    Buffer
+                  </span>
                   <span className="tabular-nums">{status.buffer} of 5</span>
                 </p>
               </section>
@@ -71,12 +130,21 @@ export function StatusPage() {
 
             <dl className="mt-10 border-t">
               {status.inlet !== null && (
-                <Row name="Inlet">{filament(status.inlet)}</Row>
+                <Row name="Inlet" icon={ArrowDownToLine}>
+                  {filament(status.inlet)}
+                </Row>
               )}
               {status.gear !== null && (
-                <Row name="Gear">{filament(status.gear)}</Row>
+                <Row name="Gear" icon={Cog}>
+                  {filament(status.gear)}
+                </Row>
               )}
-              <Row name="Printer">{printer}</Row>
+              <Row
+                name="Printer"
+                icon={printer === "connected" ? Printer : Unplug}
+              >
+                {printer}
+              </Row>
             </dl>
           </>
         )}
@@ -89,12 +157,47 @@ export function StatusPage() {
   )
 }
 
-const filament = (seen: boolean) => (seen ? "Filament" : "Empty")
+const filament = (seen: boolean) => (seen ? "Loaded" : "Empty")
 
-function Row({ name, children }: { name: string; children: ReactNode }) {
+function Icon({ of: Shape }: { of: LucideIcon }) {
+  return <Shape aria-hidden strokeWidth={1.5} className="size-[18px]" />
+}
+
+function NavLink({
+  href,
+  icon,
+  children,
+}: {
+  href: string
+  icon: LucideIcon
+  children: ReactNode
+}) {
+  return (
+    <a
+      href={href}
+      className="flex items-center gap-2 py-3 transition-colors hover:text-foreground"
+    >
+      <Icon of={icon} />
+      {children}
+    </a>
+  )
+}
+
+function Row({
+  name,
+  icon,
+  children,
+}: {
+  name: string
+  icon: LucideIcon
+  children: ReactNode
+}) {
   return (
     <div className="flex h-14 items-center justify-between border-b">
-      <dt className="text-muted-foreground">{name}</dt>
+      <dt className="flex items-center gap-2.5 text-muted-foreground">
+        <Icon of={icon} />
+        {name}
+      </dt>
       <dd className="font-medium first-letter:uppercase">{children}</dd>
     </div>
   )

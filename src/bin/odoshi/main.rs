@@ -345,8 +345,10 @@ fn start_wifi(spawner: Spawner, wifi: WIFI<'static>, hotspot: Hotspot, saved: Op
     const ONCE: &str = "every network task is spawned as often as it may be";
     spawner.spawn(http::stack_task(home_runner).expect(ONCE));
     spawner.spawn(http::stack_task(own_runner).expect(ONCE));
-    for _ in 0..http::SERVERS {
+    for _ in 0..http::HOME_SERVERS {
         spawner.spawn(http::status_server(home).expect(ONCE));
+    }
+    for _ in 0..http::OWN_SERVERS {
         spawner.spawn(http::setup_server(own).expect(ONCE));
     }
     spawner.spawn(http::dhcp_task(own).expect(ONCE));

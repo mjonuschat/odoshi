@@ -32,6 +32,7 @@ export function useFeeder() {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>
     let stopped = false
+    let misses = 0
     async function refresh() {
       try {
         const now = await read<Status>("/status")
@@ -40,8 +41,11 @@ export function useFeeder() {
         setStatus(now)
         setPrinter(link)
         setGone(false)
+        misses = 0
       } catch {
-        if (!stopped) setGone(true)
+        // One lost answer says nothing.
+        misses += 1
+        if (!stopped && misses > 1) setGone(true)
       }
       if (!stopped) timer = setTimeout(refresh, 2000)
     }

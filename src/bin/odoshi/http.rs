@@ -37,11 +37,15 @@ const ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 33, 1);
 const HTTP_PORT: u16 = 80;
 const DNS_PORT: u16 = 53;
 
-/// Servers for each network, which is how many requests are answered at the same time.
-pub const SERVERS: usize = 2;
+/// Servers for the home network, which is how many connections can be open at the same time. A
+/// browser takes several, some of them only in reserve, and is refused when none is left.
+pub const HOME_SERVERS: usize = 4;
+
+/// Servers for the feeder's own Wi-Fi, which one phone uses.
+pub const OWN_SERVERS: usize = 2;
 
 /// DHCP, DNS in both directions, the connection to the printer and the servers, with one to spare.
-const SOCKETS: usize = SERVERS + 4;
+const SOCKETS: usize = HOME_SERVERS + 4;
 
 /// Room for a request with its headers and a form.
 const REQUEST_SIZE: usize = 1024 + MAX_FORM;
@@ -52,7 +56,8 @@ const SEND_BUFFER: usize = 4096;
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 
 const SERVER: picoserve::Config = picoserve::Config::new(Timeouts {
-    start_read_request: Duration::from_secs(5),
+    // Short, because a connection in reserve takes the place of one that is needed.
+    start_read_request: Duration::from_secs(2),
     persistent_start_read_request: Duration::from_secs(1),
     read_request: Duration::from_secs(5),
     write: Duration::from_secs(10),
@@ -133,7 +138,7 @@ pub async fn dns_task(stack: Stack<'static>) {
 }
 
 /// Serves Wi-Fi setup. For the feeder's own Wi-Fi only.
-#[embassy_executor::task(pool_size = SERVERS)]
+#[embassy_executor::task(pool_size = OWN_SERVERS)]
 pub async fn setup_server(stack: Stack<'static>) {
     let app = Router::from_service(ToSetupPage)
         .route(
@@ -160,7 +165,7 @@ pub async fn setup_server(stack: Stack<'static>) {
 }
 
 /// Serves the status and the settings. For the home network.
-#[embassy_executor::task(pool_size = SERVERS)]
+#[embassy_executor::task(pool_size = HOME_SERVERS)]
 pub async fn status_server(stack: Stack<'static>) {
     let app_page = app_page();
     let app = Router::new()

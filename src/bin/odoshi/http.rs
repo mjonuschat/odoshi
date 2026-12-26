@@ -20,8 +20,9 @@ use odoshi::web::{
     setup_json, status_json,
 };
 use picoserve::request::{Path, Request};
+use picoserve::response::fs::File;
 use picoserve::response::{Content, IntoResponse, Redirect, Response, ResponseWriter, StatusCode};
-use picoserve::routing::{PathRouterService, get, post};
+use picoserve::routing::{PathRouterService, get, get_service, post};
 use picoserve::{ResponseSent, Router, Timeouts};
 use static_cell::StaticCell;
 
@@ -43,6 +44,9 @@ const SOCKETS: usize = SERVERS + 4;
 
 /// Room for a request with its headers and a form.
 const REQUEST_SIZE: usize = 1024 + MAX_FORM;
+
+/// Bytes on their way to the browser. With fewer, a large page takes long.
+const SEND_BUFFER: usize = 4096;
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -155,8 +159,14 @@ pub async fn setup_server(stack: Stack<'static>) {
 /// Serves the status and the settings. For the home network.
 #[embassy_executor::task(pool_size = SERVERS)]
 pub async fn status_server(stack: Stack<'static>) {
+    // The browser asks whether its copy is still good, and gets the page only if it is not.
+    let status_page = File::with_content_type_and_headers(
+        File::MIME_HTML,
+        STATUS_PAGE,
+        &[("Content-Encoding", "gzip"), ("Cache-Control", "no-cache")],
+    );
     let app = Router::new()
-        .route("/", get(async || page(STATUS_PAGE)))
+        .route("/", get_service(status_page))
         .route(
             "/status",
             get(async || {
@@ -209,7 +219,7 @@ type Form = heapless::Vec<u8, MAX_FORM>;
 
 async fn serve<P: picoserve::routing::PathRouter>(app: &Router<P>, stack: Stack<'static>) {
     let mut request = [0; REQUEST_SIZE];
-    let (mut rx, mut tx) = ([0; 1024], [0; 1024]);
+    let (mut rx, mut tx) = ([0; 1024], [0; SEND_BUFFER]);
     picoserve::Server::new(app, &SERVER, &mut request)
         .listen_and_serve("web", stack, HTTP_PORT, &mut rx, &mut tx)
         .await;

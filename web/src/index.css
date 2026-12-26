@@ -1,0 +1,51 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Archivo";
+  src: url("./fonts/archivo-text.woff2") format("woff2");
+  font-weight: 400 600;
+  font-display: swap;
+}
+
+/* Wide and heavy, basic letters only. */
+@font-face {
+  font-family: "Archivo Title";
+  src: url("./fonts/archivo-title.woff2") format("woff2");
+  font-weight: 680;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#ffffff, #07080a);
+  --foreground: light-dark(#07080a, #f1f2f4);
+  --muted-foreground: light-dark(#3d4552, #aeb4bf);
+  --border: light-dark(#dde1e7, #1f232b);
+  --off: light-dark(#d3d9e2, #1c2027);
+  --primary: #ff6a2b;
+  --destructive: light-dark(#c01f2e, #ff5c66);
+  --ring: light-dark(#bf4208, #ff7d45);
+}
+
+@theme inline {
+  --font-sans: "Archivo", system-ui, sans-serif;
+  --font-title: "Archivo Title", "Archivo", system-ui, sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-off: var(--off);
+  --color-primary: var(--primary);
+  --color-destructive: var(--destructive);
+  --color-ring: var(--ring);
+  --radius-*: initial;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring;
+  }
+  body {
+    @apply bg-background font-sans text-foreground antialiased;
+  }
+}

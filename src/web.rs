@@ -10,7 +10,9 @@ use crate::setup::{JoinError, Name, SetupView};
 pub const SETUP_PAGE: &str = include_str!("pages/setup.html");
 
 /// The page that shows the status. Served in the home network.
-pub const STATUS_PAGE: &str = include_str!("pages/status.html");
+///
+/// Compressed with gzip. Built from `web/` by `scripts/build-web.sh`.
+pub const STATUS_PAGE: &[u8] = include_bytes!("pages/app.html.gz");
 
 /// The page for the settings. Served in the home network.
 pub const SETTINGS_PAGE: &str = include_str!("pages/settings.html");
@@ -426,11 +428,9 @@ mod tests {
     }
 
     #[test]
-    fn pages_load_nothing_from_elsewhere() {
-        for page in [SETUP_PAGE, STATUS_PAGE] {
-            for forbidden in ["http:", "https:", "src=", "@import", "innerHTML"] {
-                assert!(!page.contains(forbidden), "{forbidden}");
-            }
+    fn the_setup_page_loads_nothing_from_elsewhere() {
+        for forbidden in ["http:", "https:", "src=", "@import", "innerHTML"] {
+            assert!(!SETUP_PAGE.contains(forbidden), "{forbidden}");
         }
     }
 }

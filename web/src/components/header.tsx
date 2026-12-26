@@ -24,7 +24,9 @@ export function Header() {
 }
 
 export function Icon({ of: Shape }: { of: LucideIcon }) {
-  return <Shape aria-hidden strokeWidth={1.5} className="size-[18px]" />
+  return (
+    <Shape aria-hidden strokeWidth={1.5} className="size-[18px] shrink-0" />
+  )
 }
 
 function NavLink({

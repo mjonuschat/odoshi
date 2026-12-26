@@ -2,6 +2,21 @@
 
 Klipper-first Rust firmware for the BIQU Panda Bamboo Feeder and 5-way hub.
 
+## Install
+
+You need a feeder with the stock firmware and the Odoshi firmware file. No cable is needed.
+
+1. Take the filament out.
+2. Open the feeder's web page. If the feeder is not in your Wi-Fi yet, join the Wi-Fi it offers and open
+   `http://192.168.254.1`.
+3. Use a normal browser window. In the window that a Mac opens by itself when you join, the update
+   button does nothing.
+4. Choose the firmware update and pick the Odoshi file. Leave the feeder switched on until it restarts.
+5. Set up Wi-Fi as described below. Odoshi does not take over the stock settings.
+
+If an update ever leaves the feeder unable to start, it needs a USB cable to recover. Never connect USB
+and the 24 V supply at the same time.
+
 ## Wi-Fi
 
 The feeder works without Wi-Fi. With it, a page shows the feeder's status.

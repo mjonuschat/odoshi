@@ -1,7 +1,9 @@
 //! When the feeder feeds, holds, pulls back or rests.
 
 use crate::input::{Input, Level};
+use crate::moonraker::PrintState;
 use crate::motion::{InputSample, MoveError, steps_for_mm};
+use crate::pause::Report;
 
 /// Comb pulses after which a fill is done, about half the travel of the buffer.
 pub const PULSES_PER_FILL: u32 = 5;
@@ -95,6 +97,8 @@ pub enum Problem {
     NotFilling,
     /// The buffer kept springing back right after a fill.
     NotHolding,
+    /// The printer used filament without a buffer refill.
+    NoFeed,
     /// The buffer did not come back to rest before unloading.
     BufferStuck,
     /// The filament did not come out.
@@ -242,6 +246,8 @@ pub struct Feeder {
     seen_printing: Option<bool>,
     /// The motor let go because the print stopped, and is to take hold when it goes on.
     let_go: bool,
+    printer_report: Option<Report>,
+    no_feed_baseline: Option<(f64, u32)>,
     /// Comb pulses since the buffer was last seen to reach rest.
     pulses: u32,
     short_holds: u8,
@@ -263,6 +269,8 @@ impl Feeder {
             printing: None,
             seen_printing: None,
             let_go: false,
+            printer_report: None,
+            no_feed_baseline: None,
             pulses: 0,
             short_holds: 0,
             fed: 0,
@@ -287,6 +295,10 @@ impl Feeder {
             Some((mode, reason)) => self.enter(now_ms, mode, reason),
             None => Notes::new(),
         };
+        if self.no_feed() {
+            notes = self.enter(now_ms, Mode::Ready, Some(Note::GaveUp(Problem::NoFeed)));
+            self.no_feed_baseline = None;
+        }
         if self.state() == State::Automatic && now_ms >= self.report_at_ms {
             self.report_at_ms += REPORT_PERIOD_MS;
             push(&mut notes, self.totals());
@@ -305,6 +317,40 @@ impl Feeder {
     /// Sets whether the printer is printing, or `None` while it cannot be asked.
     pub fn set_printing(&mut self, printing: Option<bool>) {
         self.printing = printing.or(self.printing);
+    }
+
+    /// Sets the current printer report, or `None` while disconnected.
+    pub fn set_printer_report(&mut self, report: Option<Report>) {
+        self.printer_report = report;
+        if report.is_none() {
+            self.no_feed_baseline = None;
+        }
+    }
+
+    /// Forgets the no-feed baseline after changing printer.
+    pub fn forget_printer(&mut self) {
+        self.no_feed_baseline = None;
+        self.printer_report = None;
+    }
+
+    fn no_feed(&mut self) -> bool {
+        let Some(report) = self.printer_report.filter(|r| {
+            self.state() == State::Automatic
+                && r.state == PrintState::Printing
+                && r.used_mm.is_finite()
+        }) else {
+            self.no_feed_baseline = None;
+            return false;
+        };
+        let Some((start, refills)) = self.no_feed_baseline else {
+            self.no_feed_baseline = Some((report.used_mm, self.refills));
+            return false;
+        };
+        if self.refills != refills || report.used_mm < start {
+            self.no_feed_baseline = Some((report.used_mm, self.refills));
+            return false;
+        }
+        report.used_mm - start >= 100.0
     }
 
     /// Counts `steps` that are about to be sent, or were just sent, for the current action.
@@ -1392,6 +1438,115 @@ mod tests {
         held_and_off(&s);
         s.run(2);
         assert_eq!(s.feeder.state(), State::Empty);
+    }
+
+    #[test]
+    fn no_refill_in_100_mm_stops_the_motor() {
+        use crate::moonraker::PrintState;
+        use crate::pause::Report;
+        let mut s = Sim::new();
+        s.automatic();
+        let report = |used_mm| {
+            Some(Report {
+                state: PrintState::Printing,
+                used_mm,
+            })
+        };
+        s.feeder.set_printer_report(report(200.0));
+        s.run(1);
+        s.feeder.set_printer_report(report(299.9));
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Automatic);
+        s.feeder.set_printer_report(report(300.0));
+        s.run(1);
+        assert_eq!(
+            (s.feeder.state(), s.feeder.action()),
+            (State::Ready, Action::Off)
+        );
+        assert_eq!(s.gave_up(), Some(Problem::NoFeed));
+    }
+
+    #[test]
+    fn no_feed_baseline_resets_after_disconnect_pause_and_counter_reset() {
+        use crate::moonraker::PrintState::{Paused, Printing};
+        use crate::pause::Report;
+        let mut s = Sim::new();
+        s.automatic();
+        let report = |state, used_mm| Some(Report { state, used_mm });
+        s.feeder.set_printer_report(report(Printing, 100.0));
+        s.run(1);
+        s.feeder.set_printer_report(report(Printing, 190.0));
+        s.run(1);
+        s.feeder.set_printer_report(None);
+        s.run(1);
+        s.feeder.set_printer_report(report(Printing, 200.0));
+        s.run(1);
+        s.feeder.set_printer_report(report(Paused, 290.0));
+        s.run(1);
+        s.feeder.set_printer_report(report(Printing, 290.0));
+        s.run(1);
+        s.feeder.set_printer_report(report(Printing, 20.0));
+        s.run(1);
+        s.feeder.set_printer_report(report(Printing, 119.9));
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Automatic);
+        s.feeder.set_printer_report(report(Printing, 120.0));
+        s.run(1);
+        assert_eq!(s.gave_up(), Some(Problem::NoFeed));
+    }
+
+    #[test]
+    fn a_completed_refill_resets_no_feed_count() {
+        use crate::moonraker::PrintState;
+        use crate::pause::Report;
+        let mut s = Sim::new();
+        s.automatic();
+        let report = |used_mm| {
+            Some(Report {
+                state: PrintState::Printing,
+                used_mm,
+            })
+        };
+        s.feeder.set_printer_report(report(0.0));
+        s.run(1);
+        s.feeder.set_printer_report(report(90.0));
+        s.run(1);
+        s.printer = |_| 0.01;
+        s.run_until("completed refill", |s| s.feeder.refills > 0);
+        s.printer = |_| 0.0;
+        s.feeder.set_printer_report(report(189.9));
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Automatic);
+        s.feeder.set_printer_report(report(190.0));
+        s.run(1);
+        assert_eq!(s.gave_up(), Some(Problem::NoFeed));
+    }
+
+    #[test]
+    fn no_feed_measurement_does_not_survive_manual_stop_or_printer_change() {
+        use crate::moonraker::PrintState;
+        use crate::pause::Report;
+        let mut s = Sim::new();
+        s.automatic();
+        let report = |used_mm| {
+            Some(Report {
+                state: PrintState::Printing,
+                used_mm,
+            })
+        };
+        s.feeder.set_printer_report(report(0.0));
+        s.run(1);
+        s.feeder.set_printer_report(report(90.0));
+        s.run(1);
+        s.feeder.forget_printer();
+        s.feeder.set_printer_report(report(1000.0));
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Automatic);
+        s.press(Button::Load);
+        s.feeder.set_printer_report(report(1200.0));
+        s.run(1);
+        assert_eq!(s.gave_up(), None);
+        assert_eq!(s.feeder.state(), State::Ready);
     }
 
     /// Automatic feeding during a print.

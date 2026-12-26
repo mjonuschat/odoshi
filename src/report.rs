@@ -230,6 +230,7 @@ fn problem_name(problem: Problem) -> &'static str {
         Problem::NotGripped => "filament not gripped",
         Problem::ExtruderNotReached => "extruder not reached",
         Problem::NotFilling => "buffer not filling",
+        Problem::NoFeed => "no filament feed",
         Problem::NotHolding => "buffer not holding",
         Problem::BufferStuck => "buffer stuck",
         Problem::NotEjected => "filament not ejected",

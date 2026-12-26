@@ -241,10 +241,10 @@ impl FeederWatcher {
         self.hear_printer(now_ms);
         let keep_end = self.pause.borrow().keep_end(printer::spool_end());
         self.feeder.borrow_mut().set_keep_end(keep_end);
-        let printing = printer::PRINTER
-            .lock(Cell::get)
-            .map(|report| report.state == PrintState::Printing);
+        let report = printer::PRINTER.lock(Cell::get);
+        let printing = report.map(|report| report.state == PrintState::Printing);
         self.feeder.borrow_mut().set_printing(printing);
+        self.feeder.borrow_mut().set_printer_report(report);
         let update = self.feeder.borrow_mut().update(now_ms, &sample, awake);
         self.watch_print(&sample, &update);
         let pending = Pending {
@@ -271,6 +271,7 @@ impl FeederWatcher {
         let mut pause = self.pause.borrow_mut();
         if printer::PRINTER_CHANGED.swap(false, Ordering::Relaxed) {
             pause.forget();
+            self.feeder.borrow_mut().forget_printer();
         }
         if let Some(ok) = printer::ANSWER.try_take() {
             pause.answered(ok, now_ms);

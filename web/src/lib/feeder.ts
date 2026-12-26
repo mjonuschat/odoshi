@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react"
 
+import { ask } from "@/lib/ask"
+
 /** What `/status` answers. */
 export type Status = {
   state:
@@ -18,7 +20,7 @@ export type Status = {
 }
 
 export async function read<T>(path: string): Promise<T> {
-  const answer = await fetch(path, { signal: AbortSignal.timeout(5000) })
+  const answer = await ask(path)
   if (!answer.ok) throw new Error(`${path}: ${answer.status}`)
   return answer.json()
 }

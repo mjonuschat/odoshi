@@ -1,3 +1,5 @@
+import { ask } from "./ask"
+
 export type Firmware = { name: string; version: string }
 
 /** How much of a file `firmwareOf` needs. */
@@ -25,7 +27,7 @@ export function isOlder(version: string, than: string) {
 
 /** The version that the feeder runs, or `undefined` if other firmware answers. */
 export async function installedVersion() {
-  const answer = await fetch("/version", { signal: AbortSignal.timeout(3000) })
+  const answer = await ask("/version", undefined, 3000)
   return answer.ok ? answer.text() : undefined
 }
 

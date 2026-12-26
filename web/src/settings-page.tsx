@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Switch } from "@/components/ui/switch"
+import { ask } from "@/lib/ask"
 import { read, useFeeder } from "@/lib/feeder"
 import { type Draft, type Settings, draftOf, formOf } from "@/lib/settings"
 import { cn } from "@/lib/utils"
@@ -50,10 +51,9 @@ export function SettingsPage() {
     if (!draft) return
     setResult({ text: "Saving" })
     try {
-      const answer = await fetch("/settings", {
+      const answer = await ask("/settings", {
         method: "POST",
         body: formOf(draft),
-        signal: AbortSignal.timeout(5000),
       })
       if (!answer.ok) {
         const text = REFUSED[answer.status] ?? "The feeder could not save this"

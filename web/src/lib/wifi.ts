@@ -1,3 +1,4 @@
+import { ask } from "@/lib/ask"
 import { read } from "@/lib/feeder"
 
 export type Network = {
@@ -23,17 +24,18 @@ const REASONS = {
 
 /** The networks in reach. With `again`, the feeder searches first. */
 export async function networks(again: boolean): Promise<Network[]> {
-  const answer = await fetch("/networks", {
-    method: again ? "POST" : "GET",
-    signal: AbortSignal.timeout(15000),
-  })
+  const answer = await ask(
+    "/networks",
+    { method: again ? "POST" : "GET" },
+    15000
+  )
   return (await answer.json()).networks
 }
 
 /** Tries a network and waits for how that ends. */
 export async function join(name: string, password: string): Promise<Outcome> {
   try {
-    const answer = await fetch("/wifi", {
+    const answer = await ask("/wifi", {
       method: "POST",
       body: new URLSearchParams({ name, password }),
     })

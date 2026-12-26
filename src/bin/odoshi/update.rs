@@ -144,7 +144,7 @@ async fn install(body: &mut impl Read, length: usize) -> Result<(), Refusal> {
         let percent = percent(at + piece, length);
         if shown.replace(percent) != Some(percent) {
             let link = wifi::LINK.lock(Cell::get);
-            display::SHOW.signal(Some((View::Updating { percent }, link)));
+            display::SHOW.signal(Some((View::Updating { percent }, None, link)));
         }
         Timer::after(BREATHE).await;
     }

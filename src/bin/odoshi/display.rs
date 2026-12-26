@@ -9,10 +9,14 @@ use esp_hal::spi::master::Spi;
 use odoshi::code::Codes;
 use odoshi::draw::{Frame, PAGES, PARTS, draw_part, draw_start};
 use odoshi::link::Link;
-use odoshi::screen::View;
+use odoshi::pause::Print;
+use odoshi::screen::{View, last_line};
 
-/// What to show from now on, with the connection for the last line, or `None` to switch the display off.
-pub static SHOW: Signal<CriticalSectionRawMutex, Option<(View, Link)>> = Signal::new();
+/// What the display shows: the view, and for the last line the print and the connection.
+pub type Shown = (View, Option<Print>, Link);
+
+/// What to show from now on, or `None` to switch the display off.
+pub static SHOW: Signal<CriticalSectionRawMutex, Option<Shown>> = Signal::new();
 
 /// Where the visible area starts in the 132 columns that the SH1106 has.
 const FIRST_COLUMN: u8 = 2;
@@ -90,14 +94,14 @@ pub async fn display_task(mut panel: Panel, codes: Codes) {
 
     let mut on = true;
     loop {
-        let Some((view, link)) = SHOW.wait().await else {
+        let Some((view, print, link)) = SHOW.wait().await else {
             panel.command(&[SWITCH_OFF]);
             on = false;
             continue;
         };
-        let network = link.line();
+        let last_line = last_line(&view, print, &link);
         for part in 0..PARTS {
-            let Ok(()) = draw_part(&mut frame, &view, &codes, &network, part);
+            let Ok(()) = draw_part(&mut frame, &view, &codes, &last_line, part);
             yield_now().await;
         }
         panel.show(&frame, &mut sent).await;

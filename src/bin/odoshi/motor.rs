@@ -18,7 +18,6 @@ use esp_hal::rmt::{PulseCode, Rmt, RmtConfig, TxChannel, TxConfig};
 use esp_hal::time::Rate;
 use odoshi::feeder::{Action, Feeder, State, Update};
 use odoshi::input::{Input, Level};
-use odoshi::link::Link;
 use odoshi::moonraker::PrintState;
 use odoshi::motion::{BURST_STEPS, InputSample, MoveError, STEP_PERIOD_US, inputs_fresh};
 use odoshi::pause::PauseGuard;
@@ -183,7 +182,7 @@ struct FeederWatcher {
     feeder: RefCell<Feeder>,
     screen: RefCell<Screen>,
     /// What the display was last told to show.
-    shown: RefCell<Option<(View, Link)>>,
+    shown: RefCell<Option<display::Shown>>,
     /// The sample of the last update.
     seen: Cell<InputSample>,
     /// Says when a running print is to be paused.
@@ -410,7 +409,8 @@ impl FeederWatcher {
             gear,
             buffer,
         };
-        let show = awake.then(|| (status.view.clone(), wifi::LINK.lock(Cell::get)));
+        let print = self.pause.borrow().print();
+        let show = awake.then(|| (status.view.clone(), print, wifi::LINK.lock(Cell::get)));
         STATUS.lock(|shared| {
             if *shared.borrow() != status {
                 shared.replace(status);

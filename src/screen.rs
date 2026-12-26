@@ -3,7 +3,9 @@
 use core::net::Ipv4Addr;
 
 use crate::feeder::{Note, Problem, State, Update};
+use crate::link::Link;
 use crate::motion::MoveError;
+use crate::pause::Print;
 use crate::setup::{JoinError, Name, SetupView};
 
 /// Time without a press, a change of state, a new message, or activity in Wi-Fi setup after which the
@@ -44,6 +46,17 @@ pub enum View {
         /// How much of it is there, from 0 to 100.
         percent: u8,
     },
+}
+
+/// The last line under `view`: how the print fares under a message, or else the connection.
+pub fn last_line(view: &View, print: Option<Print>, link: &Link) -> heapless::String<16> {
+    let mut line = heapless::String::new();
+    match (view, print) {
+        (View::Message { .. }, Some(print)) => line.push_str(print.text()),
+        _ => line.push_str(&link.line()),
+    }
+    .expect("the longest line has 16 characters");
+    line
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -317,6 +330,22 @@ mod tests {
             View::Message { title, lines } => (title, lines),
             status => panic!("no message: {status:?}"),
         }
+    }
+
+    #[test]
+    fn a_message_says_how_the_print_fares() {
+        let link = Link::Online(Ipv4Addr::new(192, 168, 1, 42));
+        let message = stopped(Problem::NotFilling).view(true, true, 3);
+        let status = screen(State::Ready).view(true, true, 3);
+        for (print, text) in [
+            (Print::Pausing, "Pausing print"),
+            (Print::Paused, "Print paused"),
+            (Print::NotPaused, "Print NOT paused"),
+        ] {
+            assert_eq!(last_line(&message, Some(print), &link), text);
+            assert_eq!(last_line(&status, Some(print), &link), "192.168.1.42");
+        }
+        assert_eq!(last_line(&message, None, &link), "192.168.1.42");
     }
 
     #[test]

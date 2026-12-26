@@ -16,6 +16,28 @@ pub struct Report {
     pub used_mm: f64,
 }
 
+/// How the print fares that the feeder has let down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Print {
+    /// The pause is on its way.
+    Pausing,
+    /// It is paused.
+    Paused,
+    /// It goes on without filament.
+    NotPaused,
+}
+
+impl Print {
+    /// What the display says.
+    pub fn text(self) -> &'static str {
+        match self {
+            Print::Pausing => "Pausing print",
+            Print::Paused => "Print paused",
+            Print::NotPaused => "Print NOT paused",
+        }
+    }
+}
+
 /// Follows the printer and the feeder, and says when to send a pause.
 #[derive(Debug, Clone)]
 pub struct PauseGuard {
@@ -28,6 +50,12 @@ pub struct PauseGuard {
     /// It has been sent and not answered.
     sent: bool,
     retry_at_ms: Option<u64>,
+    /// The feeder has stopped supplying a print, and has not started again.
+    let_down: bool,
+    /// The last answer was a refusal.
+    refused: bool,
+    /// The pause was accepted, but the printer has not reported it yet.
+    accepted: bool,
     inlet: bool,
     /// Filament used when Inlet 1 last became empty.
     used_at_end: Option<f64>,
@@ -44,6 +72,9 @@ impl PauseGuard {
             owed: crashed_with_filament,
             sent: false,
             retry_at_ms: None,
+            let_down: crashed_with_filament,
+            refused: false,
+            accepted: false,
             inlet: false,
             used_at_end: None,
             countdown: None,
@@ -62,6 +93,10 @@ impl PauseGuard {
         self.last = Some(report);
         if report.state != PrintState::Printing {
             self.owed = false;
+            self.accepted = false;
+        }
+        if report.state == PrintState::NoPrint {
+            self.let_down = false;
         }
         if let Some((start, length)) = self.countdown {
             let used = report.used_mm - start;
@@ -69,7 +104,7 @@ impl PauseGuard {
                 self.countdown = None;
             } else if report.state == PrintState::Printing && used >= f64::from(length) {
                 self.countdown = None;
-                self.owed = true;
+                self.owe();
             }
         }
     }
@@ -115,6 +150,7 @@ impl PauseGuard {
                 },
                 Note::Entered(State::Loading | State::Automatic) => {
                     self.owed = false;
+                    self.let_down = false;
                     self.countdown = None;
                 }
                 _ => {}
@@ -127,7 +163,12 @@ impl PauseGuard {
         let printing = self
             .last
             .is_some_and(|report| report.state == PrintState::Printing);
-        self.owed |= !self.up || printing;
+        if !self.up || printing {
+            self.owed = true;
+            self.let_down = true;
+            self.refused = false;
+            self.accepted = false;
+        }
     }
 
     /// True once for each pause that is to be sent now.
@@ -140,10 +181,24 @@ impl PauseGuard {
     /// Takes in the printer's answer to the pause.
     pub fn answered(&mut self, ok: bool, now_ms: u64) {
         self.sent = false;
+        self.refused = !ok;
+        self.accepted = ok;
         if ok {
             self.owed = false;
         } else {
             self.retry_at_ms = Some(now_ms + RETRY_MS);
+        }
+    }
+
+    /// How the print fares, or `None` if the feeder has not let one down.
+    pub fn print(&self) -> Option<Print> {
+        let last = self.last.filter(|_| self.let_down)?;
+        match last.state {
+            PrintState::NoPrint => None,
+            PrintState::Paused => Some(Print::Paused),
+            PrintState::Printing if self.accepted => Some(Print::Paused),
+            PrintState::Printing if self.owed && self.up && !self.refused => Some(Print::Pausing),
+            PrintState::Printing => Some(Print::NotPaused),
         }
     }
 
@@ -407,5 +462,73 @@ mod tests {
         assert!(!guard.keep_end(SpoolEnd::AtOnce));
         guard.printer(printing(5_000.0));
         assert!(!guard.due());
+    }
+
+    #[test]
+    fn a_stop_tells_how_the_print_fares() {
+        let mut guard = guard();
+        assert_eq!(guard.print(), None);
+        note(&mut guard, STOP, AFTER);
+        assert_eq!(guard.print(), Some(Print::Pausing));
+        assert!(guard.due());
+        assert_eq!(guard.print(), Some(Print::Pausing));
+        // The answer can come before the new state.
+        guard.answered(true, 0);
+        assert_eq!(guard.print(), Some(Print::Paused));
+        guard.printer(report(PrintState::Paused, 500.0));
+        assert_eq!(guard.print(), Some(Print::Paused));
+        // Resumed at the printer while the feeder still stands.
+        guard.printer(printing(501.0));
+        assert_eq!(guard.print(), Some(Print::NotPaused));
+        note(&mut guard, Note::Entered(State::Loading), AFTER);
+        assert_eq!(guard.print(), None);
+    }
+
+    #[test]
+    fn a_pause_that_does_not_get_through_is_told() {
+        let mut refused = guard();
+        note(&mut refused, STOP, AFTER);
+        assert!(refused.due());
+        refused.answered(false, 0);
+        assert_eq!(refused.print(), Some(Print::NotPaused));
+        // It stays so during the next try, until that works.
+        refused.tick(RETRY_MS);
+        assert!(refused.due());
+        assert_eq!(refused.print(), Some(Print::NotPaused));
+        refused.answered(true, RETRY_MS);
+        assert_eq!(refused.print(), Some(Print::Paused));
+
+        let mut unreachable = guard();
+        unreachable.printer(None);
+        note(&mut unreachable, STOP, AFTER);
+        assert_eq!(unreachable.print(), Some(Print::NotPaused));
+        unreachable.printer(printing(510.0));
+        assert_eq!(unreachable.print(), Some(Print::Pausing));
+    }
+
+    #[test]
+    fn without_a_print_that_was_let_down_there_is_nothing_to_tell() {
+        for state in [PrintState::Paused, PrintState::NoPrint] {
+            let mut guard = guard();
+            guard.printer(report(state, 500.0));
+            note(&mut guard, STOP, AFTER);
+            assert_eq!(guard.print(), None, "{state:?}");
+        }
+        let mut never_seen = PauseGuard::new(false);
+        note(&mut never_seen, STOP, AFTER);
+        assert_eq!(never_seen.print(), None);
+        let mut over = guard();
+        note(&mut over, STOP, AFTER);
+        over.printer(report(PrintState::NoPrint, 500.0));
+        assert_eq!(over.print(), None);
+    }
+
+    #[test]
+    fn a_print_that_may_go_on_for_a_length_is_told_of_only_afterwards() {
+        let mut guard = guard();
+        spool_ends(&mut guard, AFTER);
+        assert_eq!(guard.print(), None);
+        guard.printer(printing(5_000.0));
+        assert_eq!(guard.print(), Some(Print::Pausing));
     }
 }

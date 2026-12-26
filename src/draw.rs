@@ -341,7 +341,8 @@ where
 mod tests {
     use super::*;
 
-    const NETWORK: &str = "255.255.255.255";
+    /// The longest last line.
+    const NETWORK: &str = "Print NOT paused";
 
     /// Panics on every pixel outside the given rows.
     struct Strict {

@@ -11,9 +11,11 @@ use odoshi::draw::{Frame, PAGES, PARTS, draw_part, draw_start};
 use odoshi::link::Link;
 use odoshi::pause::Print;
 use odoshi::screen::{View, last_line};
+use odoshi::settings::PrinterLink;
 
-/// What the display shows: the view, and for the last line the print and the connection.
-pub type Shown = (View, Option<Print>, Link);
+/// What the display shows: the view, and for the last line the print and the
+/// connections to the printer and to Wi-Fi.
+pub type Shown = (View, Option<Print>, PrinterLink, Link);
 
 /// What to show from now on, or `None` to switch the display off.
 pub static SHOW: Signal<CriticalSectionRawMutex, Option<Shown>> = Signal::new();
@@ -94,12 +96,12 @@ pub async fn display_task(mut panel: Panel, codes: Codes) {
 
     let mut on = true;
     loop {
-        let Some((view, print, link)) = SHOW.wait().await else {
+        let Some((view, print, printer, link)) = SHOW.wait().await else {
             panel.command(&[SWITCH_OFF]);
             on = false;
             continue;
         };
-        let last_line = last_line(&view, print, &link);
+        let last_line = last_line(&view, print, printer, &link);
         for part in 0..PARTS {
             let Ok(()) = draw_part(&mut frame, &view, &codes, &last_line, part);
             yield_now().await;

@@ -412,7 +412,15 @@ impl FeederWatcher {
             buffer,
             print,
         };
-        let show = awake.then(|| (status.view.clone(), print, wifi::LINK.lock(Cell::get)));
+        let show = awake.then(|| {
+            let printer = printer::PRINTER_LINK.lock(Cell::get);
+            (
+                status.view.clone(),
+                print,
+                printer,
+                wifi::LINK.lock(Cell::get),
+            )
+        });
         STATUS.lock(|shared| {
             if *shared.borrow() != status {
                 shared.replace(status);

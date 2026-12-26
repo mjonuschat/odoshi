@@ -163,6 +163,9 @@ where
             bar(target, WIDTH as i32 - BAR, top, i32::from(*buffer))
         }
         (1 | 2, View::Message { lines, .. }) => small(target, lines[part - 1], 0, top),
+        (0, View::Ready) => large(target, "READY"),
+        (1, View::Ready) => small(target, "Load: feed", 0, top),
+        (2, View::Ready) => small(target, "Retract: unload", 0, top),
         (0, View::Updating { .. }) => large(target, "UPDATING"),
         (1, View::Updating { percent }) => {
             bar(target, 0, top, i32::from(percent / 20))?;

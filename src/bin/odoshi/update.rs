@@ -16,7 +16,7 @@ use picoserve::request::Request;
 use picoserve::response::{IntoResponse, Response, ResponseWriter, StatusCode};
 use picoserve::routing::RequestHandlerService;
 
-use crate::{display, flash, motor, storage, wifi};
+use crate::{display, flash, motor, printer, storage, wifi};
 
 const SECTOR: usize = 4096;
 
@@ -143,8 +143,9 @@ async fn install(body: &mut impl Read, length: usize) -> Result<(), Refusal> {
         // The motor task, which shows everything else, stands still meanwhile.
         let percent = percent(at + piece, length);
         if shown.replace(percent) != Some(percent) {
+            let printer = printer::PRINTER_LINK.lock(Cell::get);
             let link = wifi::LINK.lock(Cell::get);
-            display::SHOW.signal(Some((View::Updating { percent }, None, link)));
+            display::SHOW.signal(Some((View::Updating { percent }, None, printer, link)));
         }
         Timer::after(BREATHE).await;
     }

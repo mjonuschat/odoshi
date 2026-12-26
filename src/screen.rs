@@ -6,6 +6,7 @@ use crate::feeder::{Note, Problem, State, Update};
 use crate::link::Link;
 use crate::motion::MoveError;
 use crate::pause::Print;
+use crate::settings::PrinterLink;
 use crate::setup::{JoinError, Name, SetupView};
 
 /// Time without a press, a change of state, a new message, or activity in Wi-Fi setup after which the
@@ -32,6 +33,8 @@ pub enum View {
         /// How full the buffer is, from 0 to 5.
         buffer: u8,
     },
+    /// Filament is in and the motor off. Says what the buttons do, in place of the sensors.
+    Ready,
     /// Something the user has to know, in place of the sensors.
     Message {
         /// What it is about, in large letters.
@@ -48,11 +51,18 @@ pub enum View {
     },
 }
 
-/// The last line under `view`: how the print fares under a message, or else the connection.
-pub fn last_line(view: &View, print: Option<Print>, link: &Link) -> heapless::String<16> {
+/// The last line under `view`: how the print fares under a message, or else the connection. A
+/// printer that cannot be reached is told, because then the feeder cannot pause a print.
+pub fn last_line(
+    view: &View,
+    print: Option<Print>,
+    printer: PrinterLink,
+    link: &Link,
+) -> heapless::String<16> {
     let mut line = heapless::String::new();
-    match (view, print) {
-        (View::Message { .. }, Some(print)) => line.push_str(print.text()),
+    match (view, print, link, printer) {
+        (View::Message { .. }, Some(print), ..) => line.push_str(print.text()),
+        (_, _, Link::Online(_), PrinterLink::Unreachable) => line.push_str("Printer offline"),
         _ => line.push_str(&link.line()),
     }
     .expect("the longest line has 16 characters");
@@ -174,7 +184,7 @@ impl Screen {
         }
         let title = match self.state {
             State::Empty => "NO FILAMENT",
-            State::Ready => "READY",
+            State::Ready => return View::Ready,
             State::Parking | State::Loading => "LOADING",
             State::Automatic => "FEEDING",
             State::Unloading => "UNLOADING",
@@ -320,6 +330,7 @@ mod tests {
     fn title(s: &Screen) -> &'static str {
         match s.view(true, true, 3) {
             View::Status { title, .. } | View::Message { title, .. } => title,
+            View::Ready => "READY",
             View::Setup(_) => "setup",
             View::Updating { .. } => "updating",
         }
@@ -342,17 +353,64 @@ mod tests {
             (Print::Paused, "Print paused"),
             (Print::NotPaused, "Print NOT paused"),
         ] {
-            assert_eq!(last_line(&message, Some(print), &link), text);
-            assert_eq!(last_line(&status, Some(print), &link), "192.168.1.42");
+            assert_eq!(
+                last_line(&message, Some(print), PrinterLink::Connected, &link),
+                text
+            );
+            assert_eq!(
+                last_line(&status, Some(print), PrinterLink::Connected, &link),
+                "192.168.1.42"
+            );
         }
-        assert_eq!(last_line(&message, None, &link), "192.168.1.42");
+        assert_eq!(
+            last_line(&message, None, PrinterLink::Connected, &link),
+            "192.168.1.42"
+        );
+    }
+
+    #[test]
+    fn a_printer_that_cannot_be_reached_is_told() {
+        let online = Link::Online(Ipv4Addr::new(192, 168, 1, 42));
+        let feeding = screen(State::Automatic).view(true, true, 3);
+        let line = |print, printer, link| last_line(&feeding, print, printer, link);
+        assert_eq!(
+            line(None, PrinterLink::Unreachable, &online),
+            "Printer offline"
+        );
+        for printer in [
+            PrinterLink::NotSetUp,
+            PrinterLink::Connecting,
+            PrinterLink::Connected,
+        ] {
+            assert_eq!(line(None, printer, &online), "192.168.1.42");
+        }
+        // Without Wi-Fi, that is the cause.
+        assert_eq!(
+            line(None, PrinterLink::Unreachable, &Link::Lost),
+            "Wi-Fi lost"
+        );
+        // A print that goes on without filament matters more.
+        let message = stopped(Problem::NotFilling).view(true, true, 3);
+        assert_eq!(
+            last_line(
+                &message,
+                Some(Print::NotPaused),
+                PrinterLink::Unreachable,
+                &online
+            ),
+            "Print NOT paused"
+        );
+    }
+
+    #[test]
+    fn ready_says_what_the_buttons_do() {
+        assert_eq!(screen(State::Ready).view(true, true, 0), View::Ready);
     }
 
     #[test]
     fn every_state_has_its_title() {
         for (state, title) in [
             (State::Empty, "NO FILAMENT"),
-            (State::Ready, "READY"),
             (State::Parking, "LOADING"),
             (State::Loading, "LOADING"),
             (State::Automatic, "FEEDING"),

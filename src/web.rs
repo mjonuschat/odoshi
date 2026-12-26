@@ -183,6 +183,7 @@ pub fn status_json(status: &Status, out: &mut impl Write) -> fmt::Result {
                 string(line, out)?;
             }
         }
+        View::Ready => out.write_str(r#""READY","lines":["#)?,
         View::Updating { .. } => out.write_str(r#""UPDATING","lines":["#)?,
         View::Setup(_) => {
             out.write_str(r#""Wi-Fi setup","lines":["See the feeder's screen""#)?;
@@ -371,6 +372,7 @@ mod tests {
         for view in crate::screen::every_view() {
             let (title, lines) = match &view {
                 View::Status { title, .. } => (*title, json!([])),
+                View::Ready => ("READY", json!([])),
                 View::Message { title, lines } => {
                     let shown: Vec<_> = lines.iter().filter(|line| !line.is_empty()).collect();
                     (*title, json!(shown))

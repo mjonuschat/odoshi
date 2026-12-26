@@ -47,9 +47,15 @@ export function UpdatePage() {
   const [step, setStep] = useState<Step>({ at: "choosing" })
 
   useEffect(() => {
-    installedVersion()
-      .then(setInstalled)
-      .catch(() => {})
+    let timer: ReturnType<typeof setTimeout>
+    const load = () =>
+      installedVersion()
+        .then(setInstalled)
+        .catch(() => {
+          timer = setTimeout(load, 2000)
+        })
+    load()
+    return () => clearTimeout(timer)
   }, [])
 
   const busy = step.at === "sending" || step.at === "restarting"

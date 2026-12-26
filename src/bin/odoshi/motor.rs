@@ -264,6 +264,9 @@ impl FeederWatcher {
             printer::WARM.lock(Cell::get),
             printer::cold_release_minutes(),
         );
+        self.feeder
+            .borrow_mut()
+            .set_heated_only(printer::heated_only());
         let update = self.feeder.borrow_mut().update(now_ms, &sample, awake);
         self.watch_print(&sample, &update);
         let pending = Pending {

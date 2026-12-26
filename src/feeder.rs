@@ -249,6 +249,7 @@ pub struct Feeder {
     printer_report: Option<Report>,
     warm: Option<bool>,
     cold_release_minutes: Option<u16>,
+    heated_only: bool,
     quiet_since: Option<u64>,
     activity_levels: [Level; Input::COUNT],
     timeout_released: bool,
@@ -277,6 +278,7 @@ impl Feeder {
             printer_report: None,
             warm: None,
             cold_release_minutes: Some(10),
+            heated_only: false,
             quiet_since: None,
             activity_levels: sample.settled,
             timeout_released: false,
@@ -341,6 +343,11 @@ impl Feeder {
     pub fn set_cold_release(&mut self, warm: Option<bool>, minutes: Option<u16>) {
         self.warm = warm;
         self.cold_release_minutes = minutes;
+    }
+
+    /// Sets whether a nozzle that is known to be cold is left without refills.
+    pub fn set_heated_only(&mut self, heated_only: bool) {
+        self.heated_only = heated_only;
     }
 
     /// Sets the current printer report, or `None` while disconnected.
@@ -628,7 +635,10 @@ impl Feeder {
                 })
             }
             Mode::Fill if self.distance >= FILL_STEPS => give_up(Problem::NotFilling),
-            Mode::Hold { since_ms, .. } if at_rest => {
+            // An unknown temperature refills, so that feeding never depends on the network.
+            Mode::Hold { since_ms, .. }
+                if at_rest && !(self.heated_only && self.warm == Some(false)) =>
+            {
                 if now_ms - since_ms < SHORT_HOLD_MS {
                     self.short_holds += 1;
                 } else {
@@ -2081,6 +2091,52 @@ mod tests {
         test.report(true, idle, true);
         assert_ne!(test.report(false, idle, true), idle);
         assert_eq!(test.report(false, idle, true), idle);
+    }
+
+    /// Automatic feeding with "refill only when heated" on, then 1 s of a printer that takes filament.
+    fn drawn_from(warm: Option<bool>, heated_only: bool) -> Sim {
+        let mut s = Sim::new();
+        s.automatic();
+        s.feeder.set_cold_release(warm, None);
+        s.feeder.set_heated_only(heated_only);
+        s.printer = |_| 0.02;
+        s.run(3_000);
+        s
+    }
+
+    #[test]
+    fn a_cold_nozzle_is_not_refilled_if_the_user_wants_that() {
+        let mut s = drawn_from(Some(false), true);
+        assert_eq!(
+            (s.feeder.state(), s.feeder.action(), s.buffer < 0.1),
+            (State::Automatic, Action::Hold, true)
+        );
+        assert_eq!(s.gave_up(), None);
+        // It refills as soon as the nozzle is heated.
+        s.printer = |_| 0.0;
+        s.feeder.set_cold_release(Some(true), None);
+        s.run(3_000);
+        assert!(s.buffer > 1.0, "{}", s.buffer);
+    }
+
+    #[test]
+    fn a_hot_or_unknown_nozzle_and_the_default_are_refilled() {
+        for (warm, heated_only) in [(Some(true), true), (None, true), (Some(false), false)] {
+            let mut s = drawn_from(warm, heated_only);
+            s.printer = |_| 0.0;
+            s.run(3_000);
+            assert!(s.buffer > 1.0, "{warm:?} {heated_only}: {}", s.buffer);
+        }
+    }
+
+    #[test]
+    fn load_works_with_a_cold_nozzle() {
+        let mut s = Sim::new();
+        s.feeder.set_cold_release(Some(false), None);
+        s.feeder.set_heated_only(true);
+        s.automatic();
+        assert_eq!(s.gave_up(), None);
+        assert!(s.tip >= s.tube);
     }
 
     #[test]

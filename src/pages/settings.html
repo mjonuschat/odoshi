@@ -40,6 +40,10 @@ label.check input { width: auto; margin: 0; }
 
   <h2>Cold idle release</h2>
   <label>Release after minutes (leave empty for never)<input name="cold_release" type="number" min="1" max="65535"></label>
+
+  <h2>Refilling</h2>
+  <label class="check"><input type="checkbox" name="heated_only" value="1"> Refill only when the nozzle is heated</label>
+  <p class="note">Leave this off if you load your extruder cold. Load always works.</p>
   <button>Save</button>
   <p id="result" role="status"></p>
 </form>
@@ -63,6 +67,7 @@ function show(settings) {
   fields.spool.value = settings.spool;
   fields.length.value = settings.length || "";
   fields.cold_release.value = settings.cold_release || "";
+  fields.heated_only.checked = settings.heated_only;
 }
 
 async function refresh() {
@@ -80,6 +85,8 @@ form.onsubmit = async event => {
   try {
     const body = new URLSearchParams(new FormData(form));
     if (!fields.cold_release.value) body.set("cold_release", "never");
+    // An unchecked box is not sent, and a missing field keeps the old value.
+    body.set("heated_only", fields.heated_only.checked ? "1" : "0");
     const answer = await fetch("/settings", { method: "POST", body, signal: AbortSignal.timeout(5000) });
     if (answer.ok) show(await read());
     $("result").textContent = answer.ok ? "Saved"

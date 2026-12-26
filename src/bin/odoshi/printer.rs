@@ -72,6 +72,11 @@ pub fn spool_end() -> SpoolEnd {
     })
 }
 
+/// Whether a nozzle that is known to be cold is left without refills.
+pub fn heated_only() -> bool {
+    SETTINGS.lock(|settings| settings.borrow().as_ref().is_some_and(|s| s.heated_only))
+}
+
 /// Cold idle release delay in minutes, or None if disabled.
 pub fn cold_release_minutes() -> Option<u16> {
     SETTINGS.lock(|settings| {

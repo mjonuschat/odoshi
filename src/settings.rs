@@ -38,6 +38,8 @@ pub struct Settings {
     pub spool_end: SpoolEnd,
     /// Cold idle release delay in minutes, or None to never release.
     pub cold_release_minutes: Option<u16>,
+    /// Whether a nozzle that is known to be cold is left without refills.
+    pub heated_only: bool,
 }
 
 impl Default for Settings {
@@ -48,6 +50,7 @@ impl Default for Settings {
             key: Text::new(),
             spool_end: SpoolEnd::AtOnce,
             cold_release_minutes: Some(10),
+            heated_only: false,
         }
     }
 }
@@ -74,7 +77,7 @@ impl Settings {
         if body.len() > MAX_FORM {
             return Err(BadInput);
         }
-        const NAMES: [&[u8]; 7] = [
+        const NAMES: [&[u8]; 8] = [
             b"host",
             b"port",
             b"key",
@@ -82,8 +85,9 @@ impl Settings {
             b"length",
             b"remove_key",
             b"cold_release",
+            b"heated_only",
         ];
-        let mut fields: [Option<Decoded>; 7] = Default::default();
+        let mut fields: [Option<Decoded>; 8] = Default::default();
         for field in body.split(|&byte| byte == b'&') {
             let equals = field.iter().position(|&byte| byte == b'=');
             let (name, value) = field.split_at(equals.ok_or(BadInput)?);
@@ -93,7 +97,16 @@ impl Settings {
                 return Err(BadInput);
             }
         }
-        let [host, port, key, spool, length, remove_key, cold_release] = fields;
+        let [
+            host,
+            port,
+            key,
+            spool,
+            length,
+            remove_key,
+            cold_release,
+            heated_only,
+        ] = fields;
 
         let host = text(host.as_deref(), |byte| {
             byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-'
@@ -130,8 +143,15 @@ impl Settings {
             Some(b"never") => None,
             value => Some(number(value)?),
         };
+        let heated_only = match heated_only.as_deref() {
+            None => self.heated_only,
+            Some(b"0") => false,
+            Some(b"1") => true,
+            Some(_) => return Err(BadInput),
+        };
         Ok(Settings {
             cold_release_minutes,
+            heated_only,
             host,
             port,
             key,
@@ -148,7 +168,7 @@ impl Settings {
         let port = self.port.to_le_bytes();
         let end = [kind, length.to_le_bytes()[0], length.to_le_bytes()[1]];
         let cold = self.cold_release_minutes.unwrap_or(0).to_le_bytes();
-        let parts: [&[u8]; 7] = [
+        let parts: [&[u8]; 8] = [
             &[self.host.len() as u8],
             self.host.as_bytes(),
             &port,
@@ -156,6 +176,7 @@ impl Settings {
             self.key.as_bytes(),
             &end,
             &cold,
+            &[u8::from(self.heated_only)],
         ];
         let mut at = 0;
         for part in parts {
@@ -176,15 +197,19 @@ impl Settings {
             [1, low, high] => SpoolEnd::After(u16::from_le_bytes([low, high])),
             _ => return None,
         };
-        let cold_release_minutes = match remaining {
-            [] => Some(10),
-            [low, high] => {
-                core::num::NonZeroU16::new(u16::from_le_bytes([*low, *high])).map(|n| n.get())
-            }
+        // Settings stored by earlier builds end before the later fields.
+        let minutes = |low, high| {
+            core::num::NonZeroU16::new(u16::from_le_bytes([low, high])).map(|n| n.get())
+        };
+        let (cold_release_minutes, heated_only) = match *remaining {
+            [] => (Some(10), false),
+            [low, high] => (minutes(low, high), false),
+            [low, high, flag @ (0 | 1)] => (minutes(low, high), flag == 1),
             _ => return None,
         };
         Some(Settings {
             cold_release_minutes,
+            heated_only,
             host,
             port: u16::from_le_bytes(*port),
             key,
@@ -261,10 +286,11 @@ pub fn settings_json(settings: &Settings, link: PrinterLink, out: &mut impl Writ
     };
     write!(
         out,
-        r#","port":{},"has_key":{},"spool":"{spool}","length":{length},"cold_release":{},"link":"{}"}}"#,
+        r#","port":{},"has_key":{},"spool":"{spool}","length":{length},"cold_release":{},"heated_only":{},"link":"{}"}}"#,
         settings.port,
         settings.key().is_some(),
         settings.cold_release_minutes.unwrap_or(0),
+        settings.heated_only,
         link.text()
     )
 }
@@ -365,7 +391,7 @@ mod tests {
             value,
             serde_json::json!({
                 "host": "mainsail.local", "port": 80, "has_key": true,
-                "spool": "after", "length": 750, "cold_release": 10, "link": "needs an API key"
+                "spool": "after", "length": 750, "cold_release": 10, "heated_only": false, "link": "needs an API key"
             })
         );
     }
@@ -385,16 +411,40 @@ mod tests {
             let length = settings.encode(&mut bytes);
             assert_eq!(Settings::decode(&bytes[..length]), Some(settings.clone()));
             for end in 0..length {
-                if end == length - 2 {
-                    let mut legacy = settings.clone();
-                    legacy.cold_release_minutes = Some(10);
-                    assert_eq!(Settings::decode(&bytes[..end]), Some(legacy));
-                    continue;
-                }
-                assert_eq!(Settings::decode(&bytes[..end]), None);
+                // Earlier builds stored neither of the last two fields, or only the first.
+                let older = match length - end {
+                    1 => Some(settings.cold_release_minutes),
+                    3 => Some(Some(10)),
+                    _ => None,
+                };
+                let older = older.map(|cold_release_minutes| Settings {
+                    cold_release_minutes,
+                    ..settings.clone()
+                });
+                assert_eq!(Settings::decode(&bytes[..end]), older);
             }
         }
     }
+    #[test]
+    fn heated_only_is_off_unless_chosen_and_is_kept() {
+        assert!(!Settings::default().heated_only);
+        let on = applied(&format!("{ALL}&heated_only=1")).unwrap();
+        assert!(on.heated_only);
+        let mut bytes = [0; ENCODED];
+        let length = on.encode(&mut bytes);
+        assert_eq!(Settings::decode(&bytes[..length]), Some(on.clone()));
+        // A form without the field keeps it, and settings stored before it have it off.
+        assert!(on.apply(ALL.as_bytes()).unwrap().heated_only);
+        let older = Settings::decode(&bytes[..length - 1]).unwrap();
+        assert!(!older.heated_only);
+        assert!(
+            !on.apply(format!("{ALL}&heated_only=0").as_bytes())
+                .unwrap()
+                .heated_only
+        );
+        assert!(applied(&format!("{ALL}&heated_only=2")).is_err());
+    }
+
     #[test]
     fn cold_release_form_and_storage() {
         let never = applied(&format!("{ALL}&cold_release=never")).unwrap();

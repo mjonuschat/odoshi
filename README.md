@@ -25,6 +25,8 @@ spool runs out. When the printer is idle and its hotend is cold, the feeder rele
 motor after 10 quiet minutes by default. The delay can be changed or disabled in settings;
 without a printer connection or known temperatures, the cold timeout does not release it.
 A print pause or end still releases the motor immediately.
+If your extruder is always loaded hot, you can also have the feeder refill only while the nozzle
+is heated. This is off by default.
 
 **Good to know**
 

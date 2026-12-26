@@ -17,7 +17,7 @@ export type Status = {
   buffer: number
 }
 
-async function read<T>(path: string): Promise<T> {
+export async function read<T>(path: string): Promise<T> {
   const answer = await fetch(path, { signal: AbortSignal.timeout(5000) })
   if (!answer.ok) throw new Error(`${path}: ${answer.status}`)
   return answer.json()

@@ -426,6 +426,29 @@ mod tests {
         }
     }
     #[test]
+    fn the_forms_of_the_settings_page_are_read() {
+        // web/src/lib/settings.test.ts checks that the page sends these.
+        let first = applied(
+            "host=mainsail.local&port=7125&key=&spool=after&length=750&cold_release=never&heated_only=1",
+        )
+        .unwrap();
+        assert_eq!(first.host, "mainsail.local");
+        assert_eq!((first.port, first.spool_end), (7125, SpoolEnd::After(750)));
+        assert_eq!(
+            (first.cold_release_minutes, first.heated_only),
+            (None, true)
+        );
+        let second = first
+            .apply(b"host=mainsail.local&port=7125&key=&spool=once&length=&cold_release=10&heated_only=0&remove_key=1")
+            .unwrap();
+        assert_eq!(second.spool_end, SpoolEnd::AtOnce);
+        assert_eq!(
+            (second.cold_release_minutes, second.heated_only),
+            (Some(10), false)
+        );
+    }
+
+    #[test]
     fn heated_only_is_off_unless_chosen_and_is_kept() {
         assert!(!Settings::default().heated_only);
         let on = applied(&format!("{ALL}&heated_only=1")).unwrap();

@@ -22,7 +22,10 @@
   --muted-foreground: light-dark(#3d4552, #aeb4bf);
   --border: light-dark(#dde1e7, #1f232b);
   --off: light-dark(#d3d9e2, #1c2027);
+  --input: light-dark(#8b95a5, #4a5260);
   --primary: #ff6a2b;
+  --primary-foreground: #07080a;
+  --muted: light-dark(#f0f2f5, #15181e);
   --destructive: light-dark(#c01f2e, #ff5c66);
   --ring: light-dark(#bf4208, #ff7d45);
 }
@@ -35,7 +38,10 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-border: var(--border);
   --color-off: var(--off);
+  --color-input: var(--input);
+  --color-muted: var(--muted);
   --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
   --color-destructive: var(--destructive);
   --color-ring: var(--ring);
   --radius-*: initial;

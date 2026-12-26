@@ -41,6 +41,16 @@ const STATES: Record<string, object> = {
   },
 }
 
+const SETTINGS = {
+  host: "mainsail.local",
+  port: 7125,
+  has_key: true,
+  spool: "after",
+  length: 200,
+  cold_release: 10,
+  heated_only: false,
+}
+
 /** For the dev server: a page opened with `?mock=feeding` gets that state instead of the feeder's. */
 export function mock(): Plugin {
   return {
@@ -52,7 +62,10 @@ export function mock(): Plugin {
         const answers: Record<string, object | undefined> = {
           "/status": name ? STATES[name] : undefined,
           "/settings.json": name
-            ? { link: name === "no-printer" ? "not reachable" : "connected" }
+            ? {
+                ...SETTINGS,
+                link: name === "no-printer" ? "not reachable" : "connected",
+              }
             : undefined,
         }
         const answer = answers[request.url ?? ""]
@@ -60,6 +73,7 @@ export function mock(): Plugin {
           response.statusCode = 503
           return response.end()
         }
+        if (name && request.method === "POST") return response.end()
         if (!answer) return next()
         response.setHeader("Content-Type", "application/json")
         response.end(JSON.stringify(answer))

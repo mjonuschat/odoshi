@@ -1,26 +1,20 @@
 import {
   ArrowDownToLine,
   ArrowRightToLine,
-  Check,
   ChevronsRight,
   CircleDashed,
   CircleX,
   Cog,
   Columns4,
-  Download,
   Hand,
   type LucideIcon,
-  Minus,
   Pause,
   PlugZap,
-  Printer,
-  Settings2,
   Undo2,
-  Unplug,
-  X,
 } from "lucide-react"
-import type { ReactNode } from "react"
 
+import { Header, Icon } from "@/components/header"
+import { PrinterRow, Row } from "@/components/row"
 import { Segments } from "@/components/segments"
 import { type Status, useFeeder } from "@/lib/feeder"
 import { cn } from "@/lib/utils"
@@ -76,17 +70,7 @@ export function StatusPage() {
 
   return (
     <div className="mx-auto max-w-xl px-5 pb-16">
-      <header className="flex h-16 items-center justify-between">
-        <span className="font-title text-lg">odoshi</span>
-        <nav className="flex gap-5 text-sm text-muted-foreground">
-          <NavLink href="/settings" icon={Settings2}>
-            Settings
-          </NavLink>
-          <NavLink href="/update" icon={Download}>
-            Update
-          </NavLink>
-        </nav>
-      </header>
+      <Header />
 
       <main className={cn("pt-10", gone && status && "opacity-40")}>
         {status && StateIcon && (
@@ -136,14 +120,7 @@ export function StatusPage() {
                 {...filament(status.inlet)}
               />
               <Row name="Gear" icon={Cog} {...filament(status.gear)} />
-              {printer && (
-                <Row
-                  name="Printer"
-                  icon={printer === "connected" ? Printer : Unplug}
-                  mark={PRINTER_MARKS[printer] ?? "bad"}
-                  value={printer}
-                />
-              )}
+              {printer && <PrinterRow link={printer} />}
             </dl>
           </>
         )}
@@ -156,73 +133,7 @@ export function StatusPage() {
   )
 }
 
-/** An empty sensor is no fault, so only a real problem gets the cross. */
-type Mark = "good" | "none" | "bad"
-
-const MARKS: Record<Mark, { icon: LucideIcon; color: string }> = {
-  good: { icon: Check, color: "" },
-  none: { icon: Minus, color: "text-muted-foreground" },
-  bad: { icon: X, color: "text-destructive" },
-}
-
-/** Every other answer means that the printer cannot be followed. */
-const PRINTER_MARKS: Record<string, Mark | undefined> = {
-  connected: "good",
-  connecting: "none",
-  "not set up": "none",
-}
-
 const filament = (seen: boolean) =>
   seen
     ? { mark: "good" as const, value: "Loaded" }
     : { mark: "none" as const, value: "Empty" }
-
-function Icon({ of: Shape }: { of: LucideIcon }) {
-  return <Shape aria-hidden strokeWidth={1.5} className="size-[18px]" />
-}
-
-function NavLink({
-  href,
-  icon,
-  children,
-}: {
-  href: string
-  icon: LucideIcon
-  children: ReactNode
-}) {
-  return (
-    <a
-      href={href}
-      className="flex items-center gap-2 py-3 transition-colors hover:text-foreground"
-    >
-      <Icon of={icon} />
-      {children}
-    </a>
-  )
-}
-
-function Row({
-  name,
-  icon,
-  mark,
-  value,
-}: {
-  name: string
-  icon: LucideIcon
-  mark: Mark
-  value: string
-}) {
-  const { icon: MarkIcon, color } = MARKS[mark]
-  return (
-    <div className="flex h-14 items-center justify-between border-b">
-      <dt className="flex items-center gap-2.5 text-muted-foreground">
-        <Icon of={icon} />
-        {name}
-      </dt>
-      <dd className={cn("flex items-center gap-2.5 font-medium", color)}>
-        <span className="first-letter:uppercase">{value}</span>
-        <MarkIcon aria-hidden strokeWidth={2.25} className="size-[18px]" />
-      </dd>
-    </div>
-  )
-}

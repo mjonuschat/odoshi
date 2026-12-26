@@ -9,13 +9,14 @@ use crate::setup::{JoinError, Name, SetupView};
 /// The page for Wi-Fi setup. Served only in the feeder's own Wi-Fi.
 pub const SETUP_PAGE: &str = include_str!("pages/setup.html");
 
-/// The page that shows the status. Served in the home network.
+/// The page for the status and the settings, which shows the one that its address asks for.
+/// Served in the home network.
 ///
 /// Compressed with gzip. Built from `web/` by `scripts/build-web.sh`.
-pub const STATUS_PAGE: &[u8] = include_bytes!("pages/app.html.gz");
+pub const APP_PAGE: &[u8] = include_bytes!("pages/app.html.gz");
 
-/// The page for the settings. Served in the home network.
-pub const SETTINGS_PAGE: &str = include_str!("pages/settings.html");
+/// The icon for the home screen of a phone.
+pub const TOUCH_ICON: &[u8] = include_bytes!("pages/apple-touch-icon.png");
 
 /// The page that installs new firmware. Served in the home network.
 pub const UPDATE_PAGE: &str = include_str!("pages/update.html");
@@ -270,16 +271,6 @@ mod tests {
             name: Name::try_from(name).unwrap(),
             locked: true,
             signal,
-        }
-    }
-
-    #[test]
-    fn the_settings_page_is_complete() {
-        for field in ["host", "port", "key", "remove_key", "spool", "length"] {
-            assert!(
-                SETTINGS_PAGE.contains(&format!("name=\"{field}\"")),
-                "{field}"
-            );
         }
     }
 

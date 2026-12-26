@@ -16,8 +16,8 @@ use odoshi::feeder::State;
 use odoshi::moonraker::PrintState;
 use odoshi::settings::settings_json;
 use odoshi::web::{
-    MAX_FORM, Network, SETTINGS_PAGE, SETUP_PAGE, STATUS_PAGE, UPDATE_PAGE, networks_json,
-    setup_json, status_json,
+    APP_PAGE, MAX_FORM, Network, SETUP_PAGE, TOUCH_ICON, UPDATE_PAGE, networks_json, setup_json,
+    status_json,
 };
 use picoserve::request::{Path, Request};
 use picoserve::response::fs::File;
@@ -160,13 +160,13 @@ pub async fn setup_server(stack: Stack<'static>) {
 #[embassy_executor::task(pool_size = SERVERS)]
 pub async fn status_server(stack: Stack<'static>) {
     // The browser asks whether its copy is still good, and gets the page only if it is not.
-    let status_page = File::with_content_type_and_headers(
+    let app_page = File::with_content_type_and_headers(
         File::MIME_HTML,
-        STATUS_PAGE,
+        APP_PAGE,
         &[("Content-Encoding", "gzip"), ("Cache-Control", "no-cache")],
     );
     let app = Router::new()
-        .route("/", get_service(status_page))
+        .route("/", get_service(app_page.clone()))
         .route(
             "/status",
             get(async || {
@@ -176,7 +176,11 @@ pub async fn status_server(stack: Stack<'static>) {
         )
         .route(
             "/settings",
-            get(async || page(SETTINGS_PAGE)).post(async |form: Form| save(&form)),
+            get_service(app_page).post(async |form: Form| save(&form)),
+        )
+        .route(
+            "/apple-touch-icon.png",
+            get_service(File::with_content_type("image/png", TOUCH_ICON)),
         )
         .route(
             "/settings.json",

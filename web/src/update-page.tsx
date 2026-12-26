@@ -146,10 +146,6 @@ export function UpdatePage() {
           {step.at === "done" && "The feeder is running again"}
           {step.at === "failed" && step.text}
         </p>
-        <p className="mt-6 text-sm text-muted-foreground">
-          Leave the feeder switched on until it has restarted. To go back to the
-          stock firmware, install its file here.
-        </p>
       </main>
     </div>
   )

@@ -34,8 +34,11 @@ const EDGES: [i32; PARTS + 1] = [0, 22, 36, 50, HEIGHT as i32];
 
 const DOT_SIZE: u32 = 9;
 
-/// Segments of the buffer bar.
+/// Segments of the bar.
 const SEGMENTS: i32 = PULSES_PER_FILL as i32;
+
+/// Width of the bar.
+const BAR: i32 = 86;
 
 /// An image in the layout that the display takes: pages of columns, with the lowest bit on top.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +122,7 @@ impl DrawTarget for Frame {
 }
 
 /// Draws the part `part` of `view` over whatever was there. `network` is the last line, except
-/// during Wi-Fi setup, which shows the `codes` instead.
+/// during Wi-Fi setup, which shows the `codes` instead, and during an update.
 ///
 /// Drawing in parts lets the firmware run other tasks in between.
 pub fn draw_part<D>(
@@ -155,8 +158,20 @@ where
             dot(target, "Inlet", 0, top, *inlet)?;
             dot(target, "Gear", 66, top, *gear)
         }
-        (2, View::Status { buffer, .. }) => bar(target, top, i32::from(*buffer)),
+        (2, View::Status { buffer, .. }) => {
+            small(target, "Buffer", 0, top)?;
+            bar(target, WIDTH as i32 - BAR, top, i32::from(*buffer))
+        }
         (1 | 2, View::Message { lines, .. }) => small(target, lines[part - 1], 0, top),
+        (0, View::Updating { .. }) => large(target, "UPDATING"),
+        (1, View::Updating { percent }) => {
+            bar(target, 0, top, i32::from(percent / 20))?;
+            let mut text = heapless::String::<5>::new();
+            let _ = write!(text, "{percent:>3} %");
+            small(target, &text, BAR + 8, top)
+        }
+        (2, View::Updating { .. }) => Ok(()),
+        (_, View::Updating { .. }) => small(target, "Keep it switched on", 0, top),
         _ => small(target, network, 0, top),
     }
 }
@@ -302,22 +317,19 @@ where
         .draw(target)
 }
 
-/// The buffer as a box with one segment for each step.
-fn bar<D>(target: &mut D, top: i32, steps: i32) -> Result<(), D::Error>
+/// A box with one segment for each step.
+fn bar<D>(target: &mut D, left: i32, top: i32, steps: i32) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = BinaryColor>,
 {
-    const LEFT: i32 = 42;
     const SEGMENT: Size = Size::new(14, 7);
     const GAP: i32 = 3;
 
-    small(target, "Buffer", 0, top)?;
-    let width = (WIDTH as i32 - LEFT) as u32;
-    Rectangle::new(Point::new(LEFT, top + 1), Size::new(width, 11))
+    Rectangle::new(Point::new(left, top + 1), Size::new(BAR as u32, 11))
         .into_styled(PrimitiveStyle::with_stroke(BinaryColor::On, 1))
         .draw(target)?;
     for step in 0..steps.min(SEGMENTS) {
-        let x = LEFT + 2 + step * (SEGMENT.width as i32 + GAP);
+        let x = left + 2 + step * (SEGMENT.width as i32 + GAP);
         Rectangle::new(Point::new(x, top + 3), SEGMENT)
             .into_styled(PrimitiveStyle::with_fill(BinaryColor::On))
             .draw(target)?;
@@ -388,6 +400,7 @@ mod tests {
                 draw_part(&mut target, &view, &codes(), NETWORK, part).unwrap();
                 let blank = match &view {
                     View::Message { lines, .. } => part == 2 && lines[1].is_empty(),
+                    View::Updating { .. } => part == 2,
                     View::Setup(SetupView::Connecting(_)) => part >= 2,
                     View::Setup(SetupView::Connected(_) | SetupView::Failed(_)) => part == 3,
                     _ => false,
@@ -460,6 +473,20 @@ mod tests {
                     .unwrap();
                 assert_eq!(filled, expected, "{area:?}");
             }
+        }
+    }
+
+    #[test]
+    fn an_update_fills_a_segment_every_20_percent() {
+        /// Lit pixels in the row through the middle of the bar, left of the figure.
+        fn filled(percent: u8) -> usize {
+            let frame = frame(&View::Updating { percent });
+            let row = EDGES[1] as usize + 6;
+            let lit = |x: &usize| frame.page(row / 8)[*x] >> (row % 8) & 1 == 1;
+            (2..84).filter(lit).count()
+        }
+        for (percent, segments) in [(0, 0), (19, 0), (20, 1), (60, 3), (99, 4), (100, 5)] {
+            assert_eq!(filled(percent), segments * 14, "{percent}");
         }
     }
 

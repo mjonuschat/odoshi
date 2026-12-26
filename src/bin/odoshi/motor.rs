@@ -59,6 +59,9 @@ pub static MOTOR_ON: AtomicBool = AtomicBool::new(false);
 /// Held while the motor is in use, and by a firmware update, during which the feeder does nothing.
 pub static IN_USE: AsyncMutex<CriticalSectionRawMutex, ()> = AsyncMutex::new(());
 
+/// Set after something else has used the display, so that it shows the feeder again.
+pub static REDRAW: AtomicBool = AtomicBool::new(false);
+
 /// Set by the web server to run the bench test of the no-feed alarm.
 #[cfg(feature = "no-feed-test")]
 pub static NO_FEED_TEST: AtomicBool = AtomicBool::new(false);
@@ -414,7 +417,7 @@ impl FeederWatcher {
             }
         });
         let mut shown = self.shown.borrow_mut();
-        if *shown != show {
+        if REDRAW.swap(false, Ordering::Relaxed) || *shown != show {
             shown.clone_from(&show);
             display::SHOW.signal(show);
         }

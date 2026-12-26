@@ -1,18 +1,22 @@
 //! Takes new firmware from the update page and starts it.
 
+use core::cell::Cell;
+use core::sync::atomic::Ordering;
+
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Timer, with_timeout};
 use esp_bootloader_esp_idf::ota_updater::OtaUpdater;
 use esp_bootloader_esp_idf::partitions::PARTITION_TABLE_MAX_LEN;
-use odoshi::update::{Check, fits};
+use odoshi::screen::View;
+use odoshi::update::{Check, fits, percent};
 use picoserve::ResponseSent;
 use picoserve::io::Read;
 use picoserve::request::Request;
 use picoserve::response::{IntoResponse, Response, ResponseWriter, StatusCode};
 use picoserve::routing::RequestHandlerService;
 
-use crate::{flash, motor, storage};
+use crate::{display, flash, motor, storage, wifi};
 
 const SECTOR: usize = 4096;
 
@@ -101,6 +105,7 @@ impl RequestHandlerService for Upload {
             Ok(()) => (StatusCode::OK, ""),
             Err(refusal) => {
                 drop(in_use);
+                motor::REDRAW.store(true, Ordering::Relaxed);
                 // A browser reads the answer only once it has sent everything.
                 let mut rest = [0; 256];
                 while let Ok(Ok(1..)) = with_timeout(SILENCE_LIMIT, body.read(&mut rest)).await {}
@@ -125,6 +130,7 @@ async fn install(body: &mut impl Read, length: usize) -> Result<(), Refusal> {
     let mut buffers = BUFFERS.lock().await;
     let Buffers { table, sector } = &mut *buffers;
     let sector = &mut sector.0;
+    let mut shown = None;
 
     for at in (0..length).step_by(SECTOR) {
         let piece = SECTOR.min(length - at);
@@ -134,6 +140,12 @@ async fn install(body: &mut impl Read, length: usize) -> Result<(), Refusal> {
             return Err(CUT_OFF);
         }
         write(table, at, &sector[..piece.next_multiple_of(4)], length)?;
+        // The motor task, which shows everything else, stands still meanwhile.
+        let percent = percent(at + piece, length);
+        if shown.replace(percent) != Some(percent) {
+            let link = wifi::LINK.lock(Cell::get);
+            display::SHOW.signal(Some((View::Updating { percent }, link)));
+        }
         Timer::after(BREATHE).await;
     }
     if length == 0 {

@@ -39,6 +39,11 @@ pub enum View {
     },
     /// Wi-Fi setup, which covers everything else.
     Setup(SetupView),
+    /// New firmware is arriving.
+    Updating {
+        /// How much of it is there, from 0 to 100.
+        percent: u8,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,6 +274,7 @@ pub fn every_view() -> impl Iterator<Item = View> {
         .chain(core::iter::once(unpowered.view(true, true, 0)))
         .chain(messages.map(text))
         .chain(every_setup_view().map(View::Setup))
+        .chain([0, 60, 100].map(|percent| View::Updating { percent }))
 }
 
 #[cfg(test)]
@@ -302,6 +308,7 @@ mod tests {
         match s.view(true, true, 3) {
             View::Status { title, .. } | View::Message { title, .. } => title,
             View::Setup(_) => "setup",
+            View::Updating { .. } => "updating",
         }
     }
 

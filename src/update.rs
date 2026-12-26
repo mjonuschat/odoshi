@@ -25,6 +25,13 @@ pub fn fits(start: &[u8], length: usize, capacity: usize) -> bool {
     header && (HEADER + FINGERPRINT..=capacity).contains(&length)
 }
 
+/// How much of `length` bytes `done` is, from 0 to 100.
+pub fn percent(done: usize, length: usize) -> u8 {
+    (done * 100)
+        .checked_div(length)
+        .map_or(100, |part| part as u8)
+}
+
 /// Compares an image, given piece by piece, with its fingerprint.
 pub struct Check {
     /// Bytes that are still to come before the fingerprint.
@@ -79,6 +86,16 @@ mod tests {
             other[at] = byte;
             assert!(!fits(&other, 1000, 1000));
         }
+    }
+
+    #[test]
+    fn progress_ends_at_100() {
+        let length = 1_080_704;
+        for (done, expected) in [(0, 0), (4096, 0), (length / 2, 50), (length - 1, 99)] {
+            assert_eq!(percent(done, length), expected);
+        }
+        assert_eq!(percent(length, length), 100);
+        assert_eq!(percent(0, 0), 100);
     }
 
     fn intact(image: &[u8], length: usize, piece: usize) -> bool {

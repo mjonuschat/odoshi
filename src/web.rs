@@ -180,6 +180,7 @@ pub fn status_json(status: &Status, out: &mut impl Write) -> fmt::Result {
                 string(line, out)?;
             }
         }
+        View::Updating { .. } => out.write_str(r#""UPDATING","lines":["#)?,
         View::Setup(_) => {
             out.write_str(r#""Wi-Fi setup","lines":["See the feeder's screen""#)?;
         }
@@ -364,6 +365,7 @@ mod tests {
                     let shown: Vec<_> = lines.iter().filter(|line| !line.is_empty()).collect();
                     (*title, json!(shown))
                 }
+                View::Updating { .. } => ("UPDATING", json!([])),
                 View::Setup(_) => ("Wi-Fi setup", json!(["See the feeder's screen"])),
             };
             let status = Status {

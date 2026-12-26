@@ -10,6 +10,10 @@ use embassy_time::{Duration, Timer, with_timeout};
 use esp_radio::wifi::Interface;
 use leasehund::DhcpServer;
 use odoshi::code::PAGE_URL;
+#[cfg(feature = "no-feed-test")]
+use odoshi::feeder::State;
+#[cfg(feature = "no-feed-test")]
+use odoshi::moonraker::PrintState;
 use odoshi::settings::settings_json;
 use odoshi::web::{
     MAX_FORM, Network, SETTINGS_PAGE, SETUP_PAGE, STATUS_PAGE, networks_json, setup_json,
@@ -173,7 +177,27 @@ pub async fn status_server(stack: Stack<'static>) {
                 })
             }),
         );
+    #[cfg(feature = "no-feed-test")]
+    let app = app.route("/no-feed-test", post(async || bench_test()));
     serve(&app, stack).await;
+}
+
+/// Asks for the bench test, which is refused while the printer is not known to be idle or the
+/// feeder is not feeding by itself. It sends the printer no pause.
+#[cfg(feature = "no-feed-test")]
+fn bench_test() -> impl IntoResponse {
+    let idle = printer::PRINTER
+        .lock(Cell::get)
+        .is_some_and(|report| report.state == PrintState::NoPrint);
+    let automatic =
+        motor::STATUS.lock(|status: &RefCell<_>| status.borrow().state == State::Automatic);
+    let status = if idle && automatic {
+        motor::NO_FEED_TEST.store(true, core::sync::atomic::Ordering::Relaxed);
+        StatusCode::OK
+    } else {
+        StatusCode::CONFLICT
+    };
+    Response::new(status, "")
 }
 
 type Form = heapless::Vec<u8, MAX_FORM>;

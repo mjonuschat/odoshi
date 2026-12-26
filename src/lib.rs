@@ -2,6 +2,8 @@
 //! Firmware logic for the Panda Bamboo Feeder, kept free of hardware access so it is tested on the
 //! host.
 
+#[cfg(any(test, feature = "no-feed-test"))]
+pub mod bench;
 pub mod code;
 pub mod draw;
 pub mod feeder;

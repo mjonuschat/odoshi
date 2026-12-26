@@ -2027,6 +2027,63 @@ mod tests {
     }
 
     #[test]
+    fn the_bench_test_stops_the_feeder_without_a_pause() {
+        use crate::bench::NoFeedTest;
+        use crate::pause::PauseGuard;
+        use crate::settings::SpoolEnd;
+        let idle = Some(Report {
+            state: PrintState::NoPrint,
+            used_mm: 0.0,
+        });
+        let mut s = Sim::new();
+        s.automatic();
+        let (mut test, mut guard) = (NoFeedTest::default(), PauseGuard::new(false));
+        for tick in 0..5 {
+            guard.printer(idle);
+            let automatic = s.feeder.state() == State::Automatic;
+            s.feeder
+                .set_printer_report(test.report(tick == 0, idle, automatic));
+            let before = s.notes.len();
+            s.run(1);
+            let notes: Vec<Note> = s.notes[before..].iter().map(|(_, n)| *n).collect();
+            guard.feeder(true, false, &notes, SpoolEnd::AtOnce);
+            assert!(!guard.due());
+        }
+        assert_eq!(s.gave_up(), Some(Problem::NoFeed));
+        assert_eq!(
+            (s.feeder.state(), s.feeder.action()),
+            (State::Ready, Action::Off)
+        );
+    }
+
+    #[test]
+    fn the_bench_test_needs_an_idle_printer_and_automatic_feeding() {
+        use crate::bench::NoFeedTest;
+        let report = |state| {
+            Some(Report {
+                state,
+                used_mm: 7.0,
+            })
+        };
+        let idle = report(PrintState::NoPrint);
+        let (printing, paused) = (report(PrintState::Printing), report(PrintState::Paused));
+        for real in [None, printing, paused] {
+            assert_eq!(NoFeedTest::default().report(true, real, true), real);
+        }
+        assert_eq!(NoFeedTest::default().report(true, idle, false), idle);
+        // A run that loses its conditions is over, and does not come back by itself.
+        let mut test = NoFeedTest::default();
+        assert_ne!(test.report(true, idle, true), idle);
+        assert_eq!(test.report(false, printing, true), printing);
+        assert_eq!(test.report(false, idle, true), idle);
+        // It also ends on its own.
+        let mut test = NoFeedTest::default();
+        test.report(true, idle, true);
+        assert_ne!(test.report(false, idle, true), idle);
+        assert_eq!(test.report(false, idle, true), idle);
+    }
+
+    #[test]
     fn disabled_timeout_never_releases() {
         let mut s = Sim::new();
         s.automatic();

@@ -11,6 +11,8 @@ firmware = []
 remote-flash = ["esp-bootloader-esp-idf/unstable-hal"]
 # Test build that hangs on purpose during the first three moves, see src/bin/odoshi/hang.rs.
 hang-test = []
+# Test build that can set off the no-feed alarm, see src/bench.rs.
+no-feed-test = []
 
 [[bin]]
 name = "odoshi"

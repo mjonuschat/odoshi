@@ -1,10 +1,10 @@
 #!/bin/sh
 # Builds a test build and sends it to a feeder that already runs one.
-# Usage: scripts/wifi-flash.sh ADDRESS
+# Usage: scripts/wifi-flash.sh ADDRESS [MORE_FEATURES]
 set -eu
 cd "$(dirname "$0")/.."
 . ./.esp-env.sh
-cargo fw-build --features remote-flash
+cargo fw-build --features "remote-flash${2:+,$2}"
 image=$(mktemp)
 trap 'rm -f "$image"' EXIT
 espflash save-image --chip esp32s3 --flash-size 16mb \

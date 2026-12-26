@@ -52,6 +52,10 @@ pub static STATUS: Mutex<CriticalSectionRawMutex, RefCell<Status>> =
 /// Whether the motor is powered.
 pub static MOTOR_ON: AtomicBool = AtomicBool::new(false);
 
+/// Set by the web server to run the bench test of the no-feed alarm.
+#[cfg(feature = "no-feed-test")]
+pub static NO_FEED_TEST: AtomicBool = AtomicBool::new(false);
+
 /// Whether the feeder is in [`State::Automatic`], where changes of the buffer are not reported.
 pub static QUIET: AtomicBool = AtomicBool::new(false);
 
@@ -173,6 +177,8 @@ struct FeederWatcher {
     seen: Cell<InputSample>,
     /// Says when a running print is to be paused.
     pause: RefCell<PauseGuard>,
+    #[cfg(feature = "no-feed-test")]
+    bench: RefCell<odoshi::bench::NoFeedTest>,
 }
 
 impl FeederWatcher {
@@ -184,6 +190,8 @@ impl FeederWatcher {
             screen: RefCell::new(screen),
             shown: RefCell::new(None),
             seen: Cell::new(sample),
+            #[cfg(feature = "no-feed-test")]
+            bench: Default::default(),
             pause: RefCell::new(PauseGuard::new(
                 crashed && sample.settled[Input::Inlet1 as usize] == Level::High,
             )),
@@ -244,6 +252,13 @@ impl FeederWatcher {
         let report = printer::PRINTER.lock(Cell::get);
         let printing = report.map(|report| report.state == PrintState::Printing);
         self.feeder.borrow_mut().set_printing(printing);
+        // The bench test fakes only what the feeder hears; the pause rules hear the real printer.
+        #[cfg(feature = "no-feed-test")]
+        let report = self.bench.borrow_mut().report(
+            NO_FEED_TEST.swap(false, Ordering::Relaxed),
+            report,
+            self.feeder.borrow().state() == State::Automatic,
+        );
         self.feeder.borrow_mut().set_printer_report(report);
         self.feeder.borrow_mut().set_cold_release(
             printer::WARM.lock(Cell::get),

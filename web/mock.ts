@@ -73,7 +73,12 @@ export function mock(): Plugin {
           response.statusCode = 503
           return response.end()
         }
-        if (name && request.method === "POST") return response.end()
+        if (name && request.url === "/version") return response.end("0.6.0")
+        if (name && request.method === "POST") {
+          request.resume()
+          request.on("end", () => setTimeout(() => response.end(), 1000))
+          return
+        }
         if (!answer) return next()
         response.setHeader("Content-Type", "application/json")
         response.end(JSON.stringify(answer))

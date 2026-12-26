@@ -16,8 +16,7 @@ use odoshi::feeder::State;
 use odoshi::moonraker::PrintState;
 use odoshi::settings::settings_json;
 use odoshi::web::{
-    APP_PAGE, MAX_FORM, Network, SETUP_PAGE, TOUCH_ICON, UPDATE_PAGE, networks_json, setup_json,
-    status_json,
+    APP_PAGE, MAX_FORM, Network, SETUP_PAGE, TOUCH_ICON, networks_json, setup_json, status_json,
 };
 use picoserve::request::{Path, Request};
 use picoserve::response::fs::File;
@@ -176,7 +175,7 @@ pub async fn status_server(stack: Stack<'static>) {
         )
         .route(
             "/settings",
-            get_service(app_page).post(async |form: Form| save(&form)),
+            get_service(app_page.clone()).post(async |form: Form| save(&form)),
         )
         .route(
             "/apple-touch-icon.png",
@@ -191,10 +190,7 @@ pub async fn status_server(stack: Stack<'static>) {
                 })
             }),
         )
-        .route(
-            "/update",
-            get(async || page(UPDATE_PAGE)).post_service(Upload),
-        )
+        .route("/update", get_service(app_page).post_service(Upload))
         .route("/version", get(async || env!("CARGO_PKG_VERSION")));
     #[cfg(feature = "no-feed-test")]
     let app = app.route("/no-feed-test", post(async || bench_test()));

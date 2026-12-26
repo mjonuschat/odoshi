@@ -9,17 +9,14 @@ use crate::setup::{JoinError, Name, SetupView};
 /// The page for Wi-Fi setup. Served only in the feeder's own Wi-Fi.
 pub const SETUP_PAGE: &str = include_str!("pages/setup.html");
 
-/// The page for the status and the settings, which shows the one that its address asks for.
-/// Served in the home network.
+/// The page for the status, the settings and updates, which shows the one that its address asks
+/// for. Served in the home network.
 ///
 /// Compressed with gzip. Built from `web/` by `scripts/build-web.sh`.
 pub const APP_PAGE: &[u8] = include_bytes!("pages/app.html.gz");
 
 /// The icon for the home screen of a phone.
 pub const TOUCH_ICON: &[u8] = include_bytes!("pages/apple-touch-icon.png");
-
-/// The page that installs new firmware. Served in the home network.
-pub const UPDATE_PAGE: &str = include_str!("pages/update.html");
 
 /// The most bytes a form may have. A longer one cannot be valid.
 pub const MAX_FORM: usize = 512;

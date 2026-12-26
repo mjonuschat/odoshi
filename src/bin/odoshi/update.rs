@@ -1,92 +1,162 @@
-//! Takes a new firmware over Wi-Fi. For test builds only: whoever reaches the feeder can replace
-//! its firmware.
-//!
-//! The sender connects to port 3232, sends the length of the image as four bytes, little end
-//! first, and then the image. The answer is one line.
+//! Takes new firmware from the update page and starts it.
 
-use core::sync::atomic::Ordering;
-
-use embassy_net::Stack;
-use embassy_net::tcp::TcpSocket;
-use embassy_time::{Duration, Timer};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::mutex::Mutex;
+use embassy_time::{Duration, Timer, with_timeout};
 use esp_bootloader_esp_idf::ota_updater::OtaUpdater;
 use esp_bootloader_esp_idf::partitions::PARTITION_TABLE_MAX_LEN;
+use odoshi::update::{Check, fits};
+use picoserve::ResponseSent;
+use picoserve::io::Read;
+use picoserve::request::Request;
+use picoserve::response::{IntoResponse, Response, ResponseWriter, StatusCode};
+use picoserve::routing::RequestHandlerService;
 
 use crate::{flash, motor, storage};
-
-const PORT: u16 = 3232;
 
 const SECTOR: usize = 4096;
 
 /// Longest wait for the next bytes.
 const SILENCE_LIMIT: Duration = Duration::from_secs(10);
 
+/// Longest time for a whole upload.
+const UPLOAD_LIMIT: Duration = Duration::from_secs(300);
+
 /// Time between two sectors, in which everything else catches up.
 const BREATHE: Duration = Duration::from_millis(5);
+
+/// Time for the answer to go out before the restart.
+const ANSWER_TIME: Duration = Duration::from_secs(1);
+
+type Refusal = (StatusCode, &'static str);
+
+const IN_USE: Refusal = (
+    StatusCode::CONFLICT,
+    "The motor is on. Tap Load on the feeder to stop it, then try again.",
+);
+const WRONG_FILE: Refusal = (
+    StatusCode::BAD_REQUEST,
+    "This is not a firmware file for the feeder. Nothing was changed.",
+);
+const CUT_OFF: Refusal = (
+    StatusCode::BAD_REQUEST,
+    "The file did not arrive completely. Nothing was changed.",
+);
+const DAMAGED: Refusal = (
+    StatusCode::BAD_REQUEST,
+    "The file is damaged. Nothing was changed.",
+);
+const FLASH_FAILED: Refusal = (
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "The feeder could not store the file. Nothing was changed.",
+);
+
+/// What an update works with. Static, because it is large.
+struct Buffers {
+    table: [u8; PARTITION_TABLE_MAX_LEN],
+    sector: Sector,
+}
 
 /// A sector as the flash driver wants it: in RAM and aligned to words.
 #[repr(align(4))]
 struct Sector([u8; SECTOR]);
 
-/// Waits for new firmware, writes it beside the running one and starts it.
-#[embassy_executor::task]
-pub async fn update_task(stack: Stack<'static>) {
-    let (mut rx, mut tx) = ([0; SECTOR], [0; 128]);
-    loop {
-        let mut socket = TcpSocket::new(stack, &mut rx, &mut tx);
-        socket.set_timeout(Some(SILENCE_LIMIT));
-        if socket.accept(PORT).await.is_err() {
-            Timer::after_secs(1).await;
-            continue;
-        }
-        let result = receive(&mut socket).await;
-        let answer = match result {
-            Ok(()) => "ok, restarting\n",
-            Err(reason) => reason,
+static BUFFERS: Mutex<CriticalSectionRawMutex, Buffers> = Mutex::new(Buffers {
+    table: [0; PARTITION_TABLE_MAX_LEN],
+    sector: Sector([0; SECTOR]),
+});
+
+/// Answers an upload of new firmware, and restarts the feeder with it if it is intact.
+pub struct Upload;
+
+impl RequestHandlerService for Upload {
+    async fn call_request_handler_service<R: Read, W: ResponseWriter<Error = R::Error>>(
+        &self,
+        (): &(),
+        (): (),
+        mut request: Request<'_, R>,
+        response_writer: W,
+    ) -> Result<ResponseSent, W::Error> {
+        // Browsers let other websites send this type only after asking, which is never answered.
+        let headers = request.parts.headers();
+        let from_page = headers
+            .get("Content-Type")
+            .is_some_and(|kind| kind.as_raw() == b"application/octet-stream");
+
+        let body = request.body_connection.body();
+        let length = body.content_length();
+        let mut body = body.reader().with_different_timeout(UPLOAD_LIMIT);
+
+        // Held until the restart, so that the motor stays off and nothing else uses flash.
+        let in_use = motor::IN_USE.try_lock();
+        let result = match &in_use {
+            _ if !from_page => Err(WRONG_FILE),
+            Err(_) => Err(IN_USE),
+            Ok(_) => {
+                let _log = storage::LOG.lock().await;
+                install(&mut body, length).await
+            }
         };
-        // Without the answer the sender cannot know, but nothing else depends on it.
-        let _ = socket.write(answer.as_bytes()).await;
-        let _ = socket.flush().await;
-        socket.close();
-        Timer::after_secs(1).await;
-        if result.is_ok() {
-            esp_hal::system::software_reset();
-        }
-        socket.abort();
+        let (status, text) = match result {
+            Ok(()) => (StatusCode::OK, ""),
+            Err(refusal) => {
+                drop(in_use);
+                // A browser reads the answer only once it has sent everything.
+                let mut rest = [0; 256];
+                while let Ok(Ok(1..)) = with_timeout(SILENCE_LIMIT, body.read(&mut rest)).await {}
+                let connection = request.body_connection.finalize().await?;
+                return Response::new(refusal.0, refusal.1)
+                    .write_to(connection, response_writer)
+                    .await;
+            }
+        };
+        let connection = request.body_connection.finalize().await?;
+        // The new firmware is selected, so it starts even if nobody hears the answer.
+        let _ = Response::new(status, text)
+            .write_to(connection, response_writer)
+            .await;
+        Timer::after(ANSWER_TIME).await;
+        esp_hal::system::software_reset()
     }
 }
 
-async fn receive(socket: &mut TcpSocket<'_>) -> Result<(), &'static str> {
-    let mut length = [0; 4];
-    read_exactly(socket, &mut length).await?;
-    let length = u32::from_le_bytes(length) as usize;
+/// Writes an image of `length` bytes beside the running firmware, and selects it if it is intact.
+async fn install(body: &mut impl Read, length: usize) -> Result<(), Refusal> {
+    let mut buffers = BUFFERS.lock().await;
+    let Buffers { table, sector } = &mut *buffers;
+    let sector = &mut sector.0;
 
-    // The motor task takes this before it moves, and waits for it as long as this takes.
-    let _log = storage::LOG.lock().await;
-    if motor::MOTOR_ON.load(Ordering::Relaxed) {
-        return Err("the motor is on, tap Load first\n");
-    }
-
-    let mut table = [0; PARTITION_TABLE_MAX_LEN];
-    let mut sector = Sector([0xFF; SECTOR]);
-    let mut at = 0;
-    while at < length {
-        let take = SECTOR.min(length - at);
-        sector.0.fill(0xFF);
-        read_exactly(socket, &mut sector.0[..take]).await?;
-        write(
-            &mut table,
-            at,
-            &sector.0[..take.next_multiple_of(4)],
-            length,
-        )?;
-        at += take;
+    for at in (0..length).step_by(SECTOR) {
+        let piece = SECTOR.min(length - at);
+        sector.fill(0xFF);
+        let arrived = with_timeout(SILENCE_LIMIT, body.read_exact(&mut sector[..piece])).await;
+        if !matches!(arrived, Ok(Ok(()))) {
+            return Err(CUT_OFF);
+        }
+        write(table, at, &sector[..piece.next_multiple_of(4)], length)?;
         Timer::after(BREATHE).await;
     }
-    with_updater(&mut table, |updater| {
-        updater
-            .activate_next_partition()
-            .map_err(|_| "the new firmware could not be selected\n")
+    if length == 0 {
+        return Err(WRONG_FILE);
+    }
+
+    // Read back, so that this also finds what flash did not keep.
+    let mut check = Check::new(length);
+    for at in (0..length).step_by(SECTOR) {
+        let piece = SECTOR.min(length - at);
+        let bytes = &mut sector[..piece.next_multiple_of(4)];
+        with_updater(table, |updater| {
+            let (mut partition, _) = updater.next_partition().map_err(|_| FLASH_FAILED)?;
+            partition.read(at as u32, bytes).map_err(|_| FLASH_FAILED)
+        })?;
+        check.add(&bytes[..piece]);
+        Timer::after(BREATHE).await;
+    }
+    if !check.intact() {
+        return Err(DAMAGED);
+    }
+    with_updater(table, |updater| {
+        motor::flash_stall(|| updater.activate_next_partition()).map_err(|_| FLASH_FAILED)
     })
 }
 
@@ -96,11 +166,11 @@ fn write(
     at: usize,
     bytes: &[u8],
     length: usize,
-) -> Result<(), &'static str> {
+) -> Result<(), Refusal> {
     with_updater(table, |updater| {
-        let (mut partition, _) = updater.next_partition().map_err(|_| "no partition\n")?;
-        if at == 0 && !odoshi::update::fits(bytes, length, partition.capacity()) {
-            return Err("not a firmware image for this feeder\n");
+        let (mut partition, _) = updater.next_partition().map_err(|_| FLASH_FAILED)?;
+        if at == 0 && !fits(bytes, length, partition.capacity()) {
+            return Err(WRONG_FILE);
         }
         // A last sector can be short, but it is erased whole.
         let from = at as u32;
@@ -109,27 +179,17 @@ fn write(
                 .erase(from, from + SECTOR as u32)
                 .and_then(|()| partition.write(from, bytes))
         })
-        .map_err(|_| "flash could not be written\n")
+        .map_err(|_| FLASH_FAILED)
     })
 }
 
 fn with_updater(
     table: &mut [u8; PARTITION_TABLE_MAX_LEN],
-    action: impl FnOnce(&mut OtaUpdater<'_, '_>) -> Result<(), &'static str>,
-) -> Result<(), &'static str> {
+    action: impl FnOnce(&mut OtaUpdater<'_, '_>) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
     flash::with_driver(|driver| {
-        let mut updater = OtaUpdater::new(driver, table).map_err(|_| "no partition table\n")?;
+        let mut updater = OtaUpdater::new(driver, table).map_err(|_| FLASH_FAILED)?;
         action(&mut updater)
     })
-    .ok_or("no flash\n")?
-}
-
-async fn read_exactly(socket: &mut TcpSocket<'_>, mut into: &mut [u8]) -> Result<(), &'static str> {
-    while !into.is_empty() {
-        match socket.read(into).await {
-            Ok(length @ 1..) => into = &mut into[length..],
-            _ => return Err("the image did not arrive\n"),
-        }
-    }
-    Ok(())
+    .ok_or(FLASH_FAILED)?
 }

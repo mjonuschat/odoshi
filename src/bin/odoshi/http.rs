@@ -16,8 +16,8 @@ use odoshi::feeder::State;
 use odoshi::moonraker::PrintState;
 use odoshi::settings::settings_json;
 use odoshi::web::{
-    MAX_FORM, Network, SETTINGS_PAGE, SETUP_PAGE, STATUS_PAGE, networks_json, setup_json,
-    status_json,
+    MAX_FORM, Network, SETTINGS_PAGE, SETUP_PAGE, STATUS_PAGE, UPDATE_PAGE, networks_json,
+    setup_json, status_json,
 };
 use picoserve::request::{Path, Request};
 use picoserve::response::{Content, IntoResponse, Redirect, Response, ResponseWriter, StatusCode};
@@ -26,6 +26,7 @@ use picoserve::{ResponseSent, Router, Timeouts};
 use static_cell::StaticCell;
 
 use crate::saved::SettingsError;
+use crate::update::Upload;
 use crate::{motor, printer, saved, wifi};
 
 /// The feeder's address in its own Wi-Fi.
@@ -37,9 +38,8 @@ const DNS_PORT: u16 = 53;
 /// Servers for each network, which is how many requests are answered at the same time.
 pub const SERVERS: usize = 2;
 
-/// DHCP, DNS in both directions, the connection to the printer, updates in test builds and the
-/// servers, with one to spare.
-const SOCKETS: usize = SERVERS + 5;
+/// DHCP, DNS in both directions, the connection to the printer and the servers, with one to spare.
+const SOCKETS: usize = SERVERS + 4;
 
 /// Room for a request with its headers and a form.
 const REQUEST_SIZE: usize = 1024 + MAX_FORM;
@@ -176,7 +176,12 @@ pub async fn status_server(stack: Stack<'static>) {
                     settings_json(settings, *link, out)
                 })
             }),
-        );
+        )
+        .route(
+            "/update",
+            get(async || page(UPDATE_PAGE)).post_service(Upload),
+        )
+        .route("/version", get(async || env!("CARGO_PKG_VERSION")));
     #[cfg(feature = "no-feed-test")]
     let app = app.route("/no-feed-test", post(async || bench_test()));
     serve(&app, stack).await;

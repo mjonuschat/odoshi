@@ -8,6 +8,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
+use embassy_sync::mutex::{Mutex as AsyncMutex, MutexGuard};
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Ticker, Timer};
 use esp_hal::Async;
@@ -51,6 +52,9 @@ pub static STATUS: Mutex<CriticalSectionRawMutex, RefCell<Status>> =
 
 /// Whether the motor is powered.
 pub static MOTOR_ON: AtomicBool = AtomicBool::new(false);
+
+/// Held while the motor is in use, and by a firmware update, during which the feeder does nothing.
+pub static IN_USE: AsyncMutex<CriticalSectionRawMutex, ()> = AsyncMutex::new(());
 
 /// Set by the web server to run the bench test of the no-feed alarm.
 #[cfg(feature = "no-feed-test")]
@@ -136,7 +140,8 @@ pub async fn motor_task(
     }
     loop {
         // Dropping an unfinished check lets the motor start at once.
-        select(watcher.until_on(), check_power(&watcher, &mut motor.driver)).await;
+        let Either::First(_in_use) =
+            select(watcher.until_on(), check_power(&watcher, &mut motor.driver)).await;
         motor.run(&watcher).await;
     }
 }
@@ -207,9 +212,14 @@ impl FeederWatcher {
         self.feeder.borrow_mut().moved(BURST_STEPS);
     }
 
-    async fn until_on(&self) {
-        while let Some(stop) = self.update() {
+    async fn until_on(&self) -> MutexGuard<'static, CriticalSectionRawMutex, ()> {
+        loop {
+            let in_use = IN_USE.lock().await;
+            let Some(stop) = self.update() else {
+                return in_use;
+            };
             self.report(&stop.pending);
+            drop(in_use);
             Timer::after(CHECK_PERIOD).await;
         }
     }

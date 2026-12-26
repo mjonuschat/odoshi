@@ -28,10 +28,16 @@ A print pause or end still releases the motor immediately.
 If your extruder is always loaded hot, you can also have the feeder refill only while the nozzle
 is heated. This is off by default.
 
+**Update the firmware**
+
+Open Update on the status page and choose the firmware file. Check the version that the page shows,
+then tap Install. The feeder checks the whole file before it switches to it, then restarts with your
+settings. The motor must be off. To go back to the stock firmware, install its file the same way.
+
 **Good to know**
 
 - The feeder can use 2.4 GHz Wi-Fi only.
-- Everyone in your network can see the status and change the settings. There is no login. Nobody can
-  move filament from there.
+- Everyone in your network can see the status and change the settings, and can
+  install firmware. There is no login. Nobody can move filament from there.
 - Your Wi-Fi password is stored on the feeder without encryption. Someone who has the feeder and a USB
   cable can read it. The same goes for the printer's API key, if you enter one.

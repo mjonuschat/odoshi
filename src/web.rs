@@ -15,6 +15,9 @@ pub const STATUS_PAGE: &str = include_str!("pages/status.html");
 /// The page for the settings. Served in the home network.
 pub const SETTINGS_PAGE: &str = include_str!("pages/settings.html");
 
+/// The page that installs new firmware. Served in the home network.
+pub const UPDATE_PAGE: &str = include_str!("pages/update.html");
+
 /// The most bytes a form may have. A longer one cannot be valid.
 pub const MAX_FORM: usize = 512;
 

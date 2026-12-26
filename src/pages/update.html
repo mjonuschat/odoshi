@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Feeder update</title>
+<style>
+:root { color-scheme: light dark; --line: #8886; --main: #2f7d4f; }
+* { box-sizing: border-box; }
+body { font: 17px/1.45 system-ui, sans-serif; max-width: 26rem; margin: 0 auto; padding: 1.5rem 1rem; }
+h1 { font-size: 1.4rem; margin: 0 0 1rem; }
+button, input { font: inherit; width: 100%; padding: .8rem; border: 1px solid var(--line); border-radius: .5rem; background: transparent; color: inherit; }
+button { cursor: pointer; background: var(--main); border-color: var(--main); color: #fff; margin-top: 1rem; }
+button:disabled { opacity: .5; cursor: default; }
+label input { margin-top: .3rem; }
+progress { width: 100%; }
+.note { opacity: .75; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Feeder update</h1>
+<p><a href="/">Status</a></p>
+<p>Installed version: <span id="version">…</span></p>
+
+<form id="form">
+  <label>Firmware file<input id="file" type="file" accept=".bin" required></label>
+  <p id="chosen" role="status"></p>
+  <button id="install" disabled>Install</button>
+</form>
+<p><progress id="progress" max="1" value="0" hidden></progress></p>
+<p id="result" role="status"></p>
+<p class="note">The motor must be off. Leave the feeder switched on until it has restarted. To go back to the stock firmware, install its file here.</p>
+
+<script>
+const $ = id => document.getElementById(id);
+const wait = ms => new Promise(done => setTimeout(done, ms));
+
+let installed;
+
+// The name and version in a firmware file, or nothing if it is none.
+function firmware(bytes) {
+  const data = new DataView(bytes);
+  if (data.byteLength < 112 || data.getUint8(0) !== 0xE9 || data.getUint32(32, true) !== 0xABCD5432) return;
+  const text = at => new TextDecoder().decode(bytes.slice(at, at + 32)).split("\0")[0];
+  return { version: text(48), name: text(80) };
+}
+
+function isOlder(version, than) {
+  const [a, b] = [version, than].map(text => text.split(".").map(Number));
+  const at = a.findIndex((number, i) => number !== b[i]);
+  return at >= 0 && a[at] < b[at];
+}
+
+function describe(found) {
+  if (!found) return "This is not a firmware file.";
+  const text = `This file: ${found.name} ${found.version}`;
+  if (found.name !== "odoshi") return `${text}. It replaces Odoshi.`;
+  return installed && isOlder(found.version, installed) ? `${text}. It is older than the installed version.` : text;
+}
+
+$("file").onchange = async () => {
+  const file = $("file").files[0];
+  $("install").disabled = true;
+  $("result").textContent = "";
+  const found = file && firmware(await file.slice(0, 112).arrayBuffer());
+  $("chosen").textContent = file ? describe(found) : "";
+  $("install").disabled = !found;
+};
+
+async function version() {
+  const answer = await fetch("/version", { signal: AbortSignal.timeout(3000) });
+  if (answer.ok) return answer.text();
+}
+
+// Not fetch, which does not report progress.
+const send = file => new Promise(done => {
+  const request = new XMLHttpRequest();
+  request.upload.onprogress = event => {
+    $("progress").value = event.loaded / event.total;
+    if (event.loaded === event.total) $("result").textContent = "Checking the file…";
+  };
+  request.onload = () => done(request);
+  request.onerror = () => done(null);
+  request.open("POST", "/update");
+  request.setRequestHeader("Content-Type", "application/octet-stream");
+  request.send(file);
+});
+
+async function restarted() {
+  $("result").textContent = "Installed. The feeder is restarting…";
+  await wait(4000);
+  for (let tries = 0; tries < 20; tries++) {
+    try {
+      installed = await version();
+      $("version").textContent = installed ?? "other firmware";
+      $("result").textContent = "The feeder is running again.";
+      return;
+    } catch {
+      await wait(2000);
+    }
+  }
+  $("result").textContent = "The feeder does not answer yet. Its address may have changed; look at its screen.";
+}
+
+$("form").onsubmit = async event => {
+  event.preventDefault();
+  $("install").disabled = true;
+  $("progress").hidden = false;
+  $("result").textContent = "Sending… Do not close this page.";
+  const answer = await send($("file").files[0]);
+  $("progress").hidden = true;
+  if (answer?.status === 200) await restarted();
+  else $("result").textContent = answer?.responseText || "The feeder did not answer. Reload this page to see which version it runs.";
+  $("install").disabled = false;
+};
+
+version().then(now => $("version").textContent = installed = now).catch(() => {});
+</script>
+</body>
+</html>

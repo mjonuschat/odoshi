@@ -115,33 +115,27 @@ export function StatusPage() {
               {status.lines.length ? text(status.lines) : ABOUT[status.state]}
             </p>
 
-            {status.buffer !== null && (
-              <section className="mt-8">
-                <Segments
-                  lit={status.buffer}
-                  label={`Buffer ${status.buffer} of 5`}
-                />
-                <p className="mt-3 flex justify-between text-sm text-muted-foreground">
-                  <span className="flex items-center gap-2.5">
-                    <Icon of={Columns4} />
-                    Buffer
-                  </span>
-                  <span className="tabular-nums">{status.buffer} of 5</span>
-                </p>
-              </section>
-            )}
+            <section className="mt-8">
+              <Segments
+                lit={status.buffer}
+                label={`Buffer ${status.buffer} of 5`}
+              />
+              <p className="mt-3 flex justify-between text-sm text-muted-foreground">
+                <span className="flex items-center gap-2.5">
+                  <Icon of={Columns4} />
+                  Buffer
+                </span>
+                <span className="tabular-nums">{status.buffer} of 5</span>
+              </p>
+            </section>
 
             <dl className="mt-10 border-t">
-              {status.inlet !== null && (
-                <Row
-                  name="Inlet"
-                  icon={ArrowDownToLine}
-                  {...filament(status.inlet)}
-                />
-              )}
-              {status.gear !== null && (
-                <Row name="Gear" icon={Cog} {...filament(status.gear)} />
-              )}
+              <Row
+                name="Inlet"
+                icon={ArrowDownToLine}
+                {...filament(status.inlet)}
+              />
+              <Row name="Gear" icon={Cog} {...filament(status.gear)} />
               {printer && (
                 <Row
                   name="Printer"

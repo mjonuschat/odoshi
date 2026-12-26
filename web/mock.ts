@@ -6,13 +6,6 @@ const sensors = (inlet: boolean, gear: boolean, buffer: number) => ({
   gear,
   buffer,
 })
-const message = (...lines: string[]) => ({
-  lines,
-  inlet: null,
-  gear: null,
-  buffer: null,
-})
-
 const STATES: Record<string, object> = {
   empty: { state: "empty", title: "NO FILAMENT", ...sensors(false, false, 0) },
   ready: { state: "ready", title: "READY", ...sensors(true, true, 0) },
@@ -31,17 +24,20 @@ const STATES: Record<string, object> = {
   stopped: {
     state: "ready",
     title: "STOPPED",
-    ...message("Buffer not filling", "Check the spool"),
+    ...sensors(true, true, 1),
+    lines: ["Buffer not filling", "Check the spool"],
   },
   "spool-empty": {
     state: "end-held",
     title: "SPOOL EMPTY",
-    ...message("Unload at printer", "then tap Retract"),
+    ...sensors(false, false, 2),
+    lines: ["Unload at printer", "then tap Retract"],
   },
   "no-power": {
     state: "empty",
     title: "NO 24 V",
-    ...message("Motor has no power", "Check the 24 V plug"),
+    ...sensors(false, false, 0),
+    lines: ["Motor has no power", "Check the 24 V plug"],
   },
 }
 

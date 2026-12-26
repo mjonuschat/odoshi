@@ -48,6 +48,9 @@ pub static STATUS: Mutex<CriticalSectionRawMutex, RefCell<Status>> =
             title: "odoshi",
             lines: ["Starting", ""],
         },
+        inlet: false,
+        gear: false,
+        buffer: 0,
     }));
 
 /// Whether the motor is powered.
@@ -214,12 +217,13 @@ impl FeederWatcher {
 
     async fn until_on(&self) -> MutexGuard<'static, CriticalSectionRawMutex, ()> {
         loop {
-            let in_use = IN_USE.lock().await;
-            let Some(stop) = self.update() else {
-                return in_use;
-            };
-            self.report(&stop.pending);
-            drop(in_use);
+            {
+                let in_use = IN_USE.lock().await;
+                let Some(stop) = self.update() else {
+                    return in_use;
+                };
+                self.report(&stop.pending);
+            }
             Timer::after(CHECK_PERIOD).await;
         }
     }
@@ -395,9 +399,13 @@ impl FeederWatcher {
         // The feeder's own Wi-Fi goes off together with the display.
         wifi::HOTSPOT_WANTED.store(is_open && awake, Ordering::Relaxed);
 
+        let (inlet, gear, buffer) = (inputs.filament, filament(Input::Inlet2), feeder.buffer());
         let status = Status {
             state: feeder.state(),
-            view: screen.view(inputs.filament, filament(Input::Inlet2), feeder.buffer()),
+            view: screen.view(inlet, gear, buffer),
+            inlet,
+            gear,
+            buffer,
         };
         let show = awake.then(|| (status.view.clone(), wifi::LINK.lock(Cell::get)));
         STATUS.lock(|shared| {

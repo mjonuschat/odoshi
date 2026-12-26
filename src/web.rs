@@ -150,6 +150,12 @@ pub struct Status {
     pub state: State,
     /// What the display shows, or would show if it were on.
     pub view: View,
+    /// Whether Inlet 1 sees filament.
+    pub inlet: bool,
+    /// Whether Inlet 2 sees filament.
+    pub gear: bool,
+    /// How full the buffer is, from 0 to 5.
+    pub buffer: u8,
 }
 
 /// Writes `status` as JSON. Says nothing about the feeder's own Wi-Fi except that it is open.
@@ -165,17 +171,9 @@ pub fn status_json(status: &Status, out: &mut impl Write) -> fmt::Result {
     };
     write!(out, r#"{{"state":"{state}","title":"#)?;
     match &status.view {
-        View::Status {
-            title,
-            inlet,
-            gear,
-            buffer,
-        } => {
+        View::Status { title, .. } => {
             string(title, out)?;
-            write!(
-                out,
-                r#","lines":[],"inlet":{inlet},"gear":{gear},"buffer":{buffer}}}"#
-            )
+            out.write_str(r#","lines":["#)?;
         }
         View::Message { title, lines } => {
             string(title, out)?;
@@ -186,12 +184,21 @@ pub fn status_json(status: &Status, out: &mut impl Write) -> fmt::Result {
                 }
                 string(line, out)?;
             }
-            out.write_str(r#"],"inlet":null,"gear":null,"buffer":null}"#)
         }
-        View::Setup(_) => out.write_str(
-            r#""Wi-Fi setup","lines":["See the feeder's screen"],"inlet":null,"gear":null,"buffer":null}"#,
-        ),
+        View::Setup(_) => {
+            out.write_str(r#""Wi-Fi setup","lines":["See the feeder's screen""#)?;
+        }
     }
+    let Status {
+        inlet,
+        gear,
+        buffer,
+        ..
+    } = status;
+    write!(
+        out,
+        r#"],"inlet":{inlet},"gear":{gear},"buffer":{buffer}}}"#
+    )
 }
 
 /// Writes the networks of a search as JSON.
@@ -366,33 +373,27 @@ mod tests {
     #[test]
     fn the_status_matches_the_screen() {
         for view in crate::screen::every_view() {
+            let (title, lines) = match &view {
+                View::Status { title, .. } => (*title, json!([])),
+                View::Message { title, lines } => {
+                    let shown: Vec<_> = lines.iter().filter(|line| !line.is_empty()).collect();
+                    (*title, json!(shown))
+                }
+                View::Setup(_) => ("Wi-Fi setup", json!(["See the feeder's screen"])),
+            };
             let status = Status {
                 state: State::Ready,
-                view: view.clone(),
+                view,
+                inlet: true,
+                gear: false,
+                buffer: 3,
             };
-            let value = parsed(|out| status_json(&status, out));
-            assert_eq!(value["state"], "ready");
-            match view {
-                View::Status {
-                    title,
-                    inlet,
-                    gear,
-                    buffer,
-                } => assert_eq!(
-                    value,
-                    json!({"state": "ready", "title": title, "lines": [], "inlet": inlet,
-                        "gear": gear, "buffer": buffer})
-                ),
-                View::Message { title, lines } => {
-                    let shown: Vec<_> = lines.into_iter().filter(|line| !line.is_empty()).collect();
-                    assert_eq!(
-                        (&value["title"], &value["lines"]),
-                        (&json!(title), &json!(shown))
-                    );
-                    assert!(value["buffer"].is_null());
-                }
-                View::Setup(_) => assert_eq!(value["title"], "Wi-Fi setup"),
-            }
+            // The sensors are there whatever covers them on the display.
+            assert_eq!(
+                parsed(|out| status_json(&status, out)),
+                json!({"state": "ready", "title": title, "lines": lines, "inlet": true,
+                    "gear": false, "buffer": 3})
+            );
         }
     }
 

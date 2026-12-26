@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 
-/** What `/status` answers. The sensors are missing while a message covers them. */
+/** What `/status` answers. */
 export type Status = {
   state:
     | "empty"
@@ -12,9 +12,9 @@ export type Status = {
     | "end-held"
   title: string
   lines: string[]
-  inlet: boolean | null
-  gear: boolean | null
-  buffer: number | null
+  inlet: boolean
+  gear: boolean
+  buffer: number
 }
 
 async function read<T>(path: string): Promise<T> {

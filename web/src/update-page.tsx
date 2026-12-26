@@ -1,4 +1,4 @@
-import { Clock, FileUp } from "lucide-react"
+import { CircleX, Clock, FileUp, Info, type LucideIcon } from "lucide-react"
 import { useEffect, useState } from "react"
 
 import { Header, Icon } from "@/components/header"
@@ -21,6 +21,9 @@ type Step =
   | { at: "restarting" }
   | { at: "done" }
   | { at: "failed"; text: string }
+
+/** Something to know before pressing Install, shown at the button. */
+type Hint = { icon: LucideIcon; text: string; bad?: boolean }
 
 type Chosen = { file: File; firmware?: Firmware }
 
@@ -52,6 +55,9 @@ export function UpdatePage() {
   const busy = step.at === "sending" || step.at === "restarting"
   // The feeder refuses an update then.
   const inUse = status && IN_USE[status.state]
+  const hints: Hint[] = []
+  if (chosen) hints.push(...remarks(chosen, installed))
+  if (inUse) hints.push({ icon: Clock, text: inUse })
 
   async function choose(file?: File) {
     if (!file) return
@@ -115,23 +121,29 @@ export function UpdatePage() {
                 onChange={(event) => choose(event.target.files?.[0])}
               />
             </label>
-            {chosen && <Remark chosen={chosen} installed={installed} />}
             <Button
               className="mt-8 w-full"
-              aria-describedby={inUse ? "in-use" : undefined}
+              aria-describedby={hints.length ? "hints" : undefined}
               disabled={!chosen?.firmware || !!inUse}
               onClick={() => chosen && install(chosen.file)}
             >
               Install
             </Button>
-            {inUse && (
-              <p
-                id="in-use"
-                className="flex gap-3 border border-t-0 px-5 py-4 text-sm text-muted-foreground"
+            {hints.length > 0 && (
+              <ul
+                id="hints"
+                className="grid gap-3 border border-t-0 px-5 py-4 text-sm text-muted-foreground"
               >
-                <Icon of={Clock} />
-                <span className="flex-1">{inUse}</span>
-              </p>
+                {hints.map(({ icon, text, bad }) => (
+                  <li
+                    key={text}
+                    className={cn("flex gap-3", bad && "text-destructive")}
+                  >
+                    <Icon of={icon} />
+                    <span className="flex-1">{text}</span>
+                  </li>
+                ))}
+              </ul>
             )}
           </>
         )}
@@ -164,15 +176,16 @@ function Version({ name, value }: { name: string; value?: string }) {
 }
 
 /** What to know about the file before installing it. */
-function Remark({ chosen, installed }: { chosen: Chosen; installed?: string }) {
-  const { firmware } = chosen
+function remarks({ firmware }: Chosen, installed?: string): Hint[] {
   if (!firmware)
-    return <p className="mt-4 text-destructive">This is not a firmware file</p>
+    return [{ icon: CircleX, text: "This is not a firmware file", bad: true }]
   if (firmware.name !== "odoshi")
-    return <p className="mt-3">This file replaces Odoshi</p>
+    return [{ icon: Info, text: "This file replaces Odoshi" }]
   if (installed && isOlder(firmware.version, installed))
-    return <p className="mt-3">This file is older than the installed version</p>
-  return null
+    return [
+      { icon: Info, text: "This file is older than the installed version" },
+    ]
+  return []
 }
 
 function Progress({ step }: { step: Step }) {

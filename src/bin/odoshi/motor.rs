@@ -245,6 +245,10 @@ impl FeederWatcher {
         let printing = report.map(|report| report.state == PrintState::Printing);
         self.feeder.borrow_mut().set_printing(printing);
         self.feeder.borrow_mut().set_printer_report(report);
+        self.feeder.borrow_mut().set_cold_release(
+            printer::WARM.lock(Cell::get),
+            printer::cold_release_minutes(),
+        );
         let update = self.feeder.borrow_mut().update(now_ms, &sample, awake);
         self.watch_print(&sample, &update);
         let pending = Pending {

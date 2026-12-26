@@ -36,6 +36,8 @@ pub struct Settings {
     key: Text,
     /// What happens when the spool is empty.
     pub spool_end: SpoolEnd,
+    /// Cold idle release delay in minutes, or None to never release.
+    pub cold_release_minutes: Option<u16>,
 }
 
 impl Default for Settings {
@@ -45,6 +47,7 @@ impl Default for Settings {
             port: DEFAULT_PORT,
             key: Text::new(),
             spool_end: SpoolEnd::AtOnce,
+            cold_release_minutes: Some(10),
         }
     }
 }
@@ -71,8 +74,16 @@ impl Settings {
         if body.len() > MAX_FORM {
             return Err(BadInput);
         }
-        const NAMES: [&[u8]; 6] = [b"host", b"port", b"key", b"spool", b"length", b"remove_key"];
-        let mut fields: [Option<Decoded>; 6] = Default::default();
+        const NAMES: [&[u8]; 7] = [
+            b"host",
+            b"port",
+            b"key",
+            b"spool",
+            b"length",
+            b"remove_key",
+            b"cold_release",
+        ];
+        let mut fields: [Option<Decoded>; 7] = Default::default();
         for field in body.split(|&byte| byte == b'&') {
             let equals = field.iter().position(|&byte| byte == b'=');
             let (name, value) = field.split_at(equals.ok_or(BadInput)?);
@@ -82,7 +93,7 @@ impl Settings {
                 return Err(BadInput);
             }
         }
-        let [host, port, key, spool, length, remove_key] = fields;
+        let [host, port, key, spool, length, remove_key, cold_release] = fields;
 
         let host = text(host.as_deref(), |byte| {
             byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-'
@@ -114,7 +125,13 @@ impl Settings {
             (false, true) => self.key.clone(),
             (false, false) => new_key,
         };
+        let cold_release_minutes = match cold_release.as_deref() {
+            None => self.cold_release_minutes,
+            Some(b"never") => None,
+            value => Some(number(value)?),
+        };
         Ok(Settings {
+            cold_release_minutes,
             host,
             port,
             key,
@@ -130,13 +147,15 @@ impl Settings {
         };
         let port = self.port.to_le_bytes();
         let end = [kind, length.to_le_bytes()[0], length.to_le_bytes()[1]];
-        let parts: [&[u8]; 6] = [
+        let cold = self.cold_release_minutes.unwrap_or(0).to_le_bytes();
+        let parts: [&[u8]; 7] = [
             &[self.host.len() as u8],
             self.host.as_bytes(),
             &port,
             &[self.key.len() as u8],
             self.key.as_bytes(),
             &end,
+            &cold,
         ];
         let mut at = 0;
         for part in parts {
@@ -151,12 +170,21 @@ impl Settings {
         let (host, bytes) = stored_text(bytes)?;
         let (port, bytes) = bytes.split_first_chunk()?;
         let (key, bytes) = stored_text(bytes)?;
-        let spool_end = match *bytes {
+        let (end, remaining) = bytes.split_first_chunk::<3>()?;
+        let spool_end = match *end {
             [0, _, _] => SpoolEnd::AtOnce,
             [1, low, high] => SpoolEnd::After(u16::from_le_bytes([low, high])),
             _ => return None,
         };
+        let cold_release_minutes = match remaining {
+            [] => Some(10),
+            [low, high] => {
+                core::num::NonZeroU16::new(u16::from_le_bytes([*low, *high])).map(|n| n.get())
+            }
+            _ => return None,
+        };
         Some(Settings {
+            cold_release_minutes,
             host,
             port: u16::from_le_bytes(*port),
             key,
@@ -233,9 +261,10 @@ pub fn settings_json(settings: &Settings, link: PrinterLink, out: &mut impl Writ
     };
     write!(
         out,
-        r#","port":{},"has_key":{},"spool":"{spool}","length":{length},"link":"{}"}}"#,
+        r#","port":{},"has_key":{},"spool":"{spool}","length":{length},"cold_release":{},"link":"{}"}}"#,
         settings.port,
         settings.key().is_some(),
+        settings.cold_release_minutes.unwrap_or(0),
         link.text()
     )
 }
@@ -336,7 +365,7 @@ mod tests {
             value,
             serde_json::json!({
                 "host": "mainsail.local", "port": 80, "has_key": true,
-                "spool": "after", "length": 750, "link": "needs an API key"
+                "spool": "after", "length": 750, "cold_release": 10, "link": "needs an API key"
             })
         );
     }
@@ -354,10 +383,31 @@ mod tests {
         ] {
             let mut bytes = [0; ENCODED];
             let length = settings.encode(&mut bytes);
-            assert_eq!(Settings::decode(&bytes[..length]), Some(settings));
+            assert_eq!(Settings::decode(&bytes[..length]), Some(settings.clone()));
             for end in 0..length {
+                if end == length - 2 {
+                    let mut legacy = settings.clone();
+                    legacy.cold_release_minutes = Some(10);
+                    assert_eq!(Settings::decode(&bytes[..end]), Some(legacy));
+                    continue;
+                }
                 assert_eq!(Settings::decode(&bytes[..end]), None);
             }
         }
+    }
+    #[test]
+    fn cold_release_form_and_storage() {
+        let never = applied(&format!("{ALL}&cold_release=never")).unwrap();
+        assert_eq!(never.cold_release_minutes, None);
+        let mut bytes = [0; ENCODED];
+        let len = never.encode(&mut bytes);
+        assert_eq!(Settings::decode(&bytes[..len]), Some(never));
+        assert_eq!(
+            applied(&format!("{ALL}&cold_release=25"))
+                .unwrap()
+                .cold_release_minutes,
+            Some(25)
+        );
+        assert!(applied(&format!("{ALL}&cold_release=0")).is_err());
     }
 }

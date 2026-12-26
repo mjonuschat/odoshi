@@ -31,6 +31,10 @@ pub struct Stats {
     pub state: Option<PrintState>,
     /// Filament used by the print, in mm, net of retractions.
     pub used_mm: Option<f64>,
+    /// Current hotend temperature.
+    pub temperature: Option<f64>,
+    /// Requested hotend temperature.
+    pub target: Option<f64>,
 }
 
 /// What a message from Moonraker says.
@@ -79,7 +83,7 @@ pub fn identify(out: &mut impl Write, key: Option<&str>) -> fmt::Result {
 pub fn subscribe(out: &mut impl Write) -> fmt::Result {
     write!(
         out,
-        r#"{{"jsonrpc":"2.0","method":"printer.objects.subscribe","id":{SUBSCRIBE},"params":{{"objects":{{"print_stats":["state","filament_used"]}}}}}}"#
+        r#"{{"jsonrpc":"2.0","method":"printer.objects.subscribe","id":{SUBSCRIBE},"params":{{"objects":{{"print_stats":["state","filament_used"],"extruder":["temperature","target"]}}}}}}"#
     )
 }
 
@@ -96,15 +100,29 @@ pub fn pause(out: &mut impl Write) -> fmt::Result {
 pub struct Printing {
     state: Option<PrintState>,
     used_mm: f64,
+    temperature: Option<f64>,
+    target: Option<f64>,
 }
 
 impl Printing {
     /// Takes in what a message said, and returns the whole picture once the state is known.
     pub fn apply(&mut self, stats: Stats) -> Option<Report> {
+        self.temperature = stats.temperature.or(self.temperature);
+        self.target = stats.target.or(self.target);
         self.state = stats.state.or(self.state);
         self.used_mm = stats.used_mm.unwrap_or(self.used_mm);
         let used_mm = self.used_mm;
         self.state.map(|state| Report { state, used_mm })
+    }
+    /// Whether both temperatures are known and the hotend is warm.
+    pub fn warm(&self) -> Option<bool> {
+        if self.temperature.is_some_and(|t| t.is_finite() && t >= 50.0)
+            || self.target.is_some_and(|t| t.is_finite() && t > 0.0)
+        {
+            return Some(true);
+        }
+        let (actual, target) = (self.temperature?, self.target?);
+        (actual.is_finite() && target.is_finite()).then_some(false)
     }
 }
 
@@ -142,6 +160,13 @@ struct Status<'a> {
 struct Objects<'a> {
     #[serde(borrow)]
     print_stats: Option<PrintStats<'a>>,
+    extruder: Option<Extruder>,
+}
+
+#[derive(Deserialize)]
+struct Extruder {
+    temperature: Option<f64>,
+    target: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -151,15 +176,23 @@ struct PrintStats<'a> {
 }
 
 fn stats(objects: Objects<'_>) -> Option<Stats> {
-    let print = objects.print_stats?;
-    let state = print.state.map(|state| match state {
-        "printing" => PrintState::Printing,
-        "paused" => PrintState::Paused,
-        _ => PrintState::NoPrint,
-    });
+    if objects.print_stats.is_none() && objects.extruder.is_none() {
+        return None;
+    }
+    let state = objects
+        .print_stats
+        .as_ref()
+        .and_then(|print| print.state)
+        .map(|state| match state {
+            "printing" => PrintState::Printing,
+            "paused" => PrintState::Paused,
+            _ => PrintState::NoPrint,
+        });
     Some(Stats {
         state,
-        used_mm: print.filament_used,
+        used_mm: objects.print_stats.and_then(|print| print.filament_used),
+        temperature: objects.extruder.as_ref().and_then(|e| e.temperature),
+        target: objects.extruder.and_then(|e| e.target),
     })
 }
 
@@ -211,7 +244,12 @@ mod tests {
     }
 
     fn stats(state: Option<PrintState>, used_mm: Option<f64>) -> Stats {
-        Stats { state, used_mm }
+        Stats {
+            state,
+            used_mm,
+            temperature: None,
+            target: None,
+        }
     }
 
     #[test]
@@ -228,7 +266,7 @@ mod tests {
         assert_eq!(
             written(subscribe),
             json!({"jsonrpc": "2.0", "method": "printer.objects.subscribe", "id": 2,
-                "params": {"objects": {"print_stats": ["state", "filament_used"]}}})
+                "params": {"objects": {"print_stats": ["state", "filament_used"], "extruder": ["temperature", "target"]}}})
         );
         assert_eq!(
             written(pause),
@@ -334,5 +372,25 @@ mod tests {
             assert_eq!(parse(&whole[..end]), Incoming::Other);
         }
         assert_eq!(parse(&[0xff, b'{', 0]), Incoming::Other);
+    }
+    #[test]
+    fn hotend_updates_are_combined_and_warm_at_the_threshold() {
+        let mut printing = Printing::default();
+        let update = |fields: Value| json!({"method":"notify_status_update", "params":[{"extruder": fields}, 1.0]});
+        let Incoming::Status(first) = parsed(update(json!({"temperature":49.9,"target":0}))) else {
+            panic!()
+        };
+        printing.apply(first);
+        assert_eq!(printing.warm(), Some(false));
+        let Incoming::Status(second) = parsed(update(json!({"temperature":50}))) else {
+            panic!()
+        };
+        printing.apply(second);
+        assert_eq!(printing.warm(), Some(true));
+        let Incoming::Status(third) = parsed(update(json!({"temperature":20,"target":1}))) else {
+            panic!()
+        };
+        printing.apply(third);
+        assert_eq!(printing.warm(), Some(true));
     }
 }

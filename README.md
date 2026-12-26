@@ -21,7 +21,10 @@ No camera? Tap Load to show the name, password and address as text.
 **Settings**
 
 The status page links to the settings: your printer's address, and what happens to a print when the
-spool runs out.
+spool runs out. When the printer is idle and its hotend is cold, the feeder releases the
+motor after 10 quiet minutes by default. The delay can be changed or disabled in settings;
+without a printer connection or known temperatures, the cold timeout does not release it.
+A print pause or end still releases the motor immediately.
 
 **Good to know**
 

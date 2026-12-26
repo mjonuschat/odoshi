@@ -38,6 +38,8 @@ label.check input { width: auto; margin: 0; }
   <label>Length in mm<input name="length" type="number" min="1" max="2000"></label>
   <p class="note">The length must be shorter than your tube, or the print runs out of filament.</p>
 
+  <h2>Cold idle release</h2>
+  <label>Release after minutes (leave empty for never)<input name="cold_release" type="number" min="1" max="65535"></label>
   <button>Save</button>
   <p id="result" role="status"></p>
 </form>
@@ -60,6 +62,7 @@ function show(settings) {
   $("drop").hidden = !settings.has_key;
   fields.spool.value = settings.spool;
   fields.length.value = settings.length || "";
+  fields.cold_release.value = settings.cold_release || "";
 }
 
 async function refresh() {
@@ -76,6 +79,7 @@ form.onsubmit = async event => {
   $("result").textContent = "Saving…";
   try {
     const body = new URLSearchParams(new FormData(form));
+    if (!fields.cold_release.value) body.set("cold_release", "never");
     const answer = await fetch("/settings", { method: "POST", body, signal: AbortSignal.timeout(5000) });
     if (answer.ok) show(await read());
     $("result").textContent = answer.ok ? "Saved"

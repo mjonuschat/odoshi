@@ -247,6 +247,11 @@ pub struct Feeder {
     /// The motor let go because the print stopped, and is to take hold when it goes on.
     let_go: bool,
     printer_report: Option<Report>,
+    warm: Option<bool>,
+    cold_release_minutes: Option<u16>,
+    quiet_since: Option<u64>,
+    activity_levels: [Level; Input::COUNT],
+    timeout_released: bool,
     no_feed_baseline: Option<(f64, u32)>,
     /// Comb pulses since the buffer was last seen to reach rest.
     pulses: u32,
@@ -270,6 +275,11 @@ impl Feeder {
             seen_printing: None,
             let_go: false,
             printer_report: None,
+            warm: None,
+            cold_release_minutes: Some(10),
+            quiet_since: None,
+            activity_levels: sample.settled,
+            timeout_released: false,
             no_feed_baseline: None,
             pulses: 0,
             short_holds: 0,
@@ -283,7 +293,15 @@ impl Feeder {
     ///
     /// Unless the display is `awake`, a press has no effect here, because it is meant to wake it.
     pub fn update(&mut self, now_ms: u64, sample: &InputSample, awake: bool) -> Update {
+        let activity = self.activity_levels != sample.settled;
+        self.activity_levels = sample.settled;
         let press = self.observe(sample);
+        if activity || self.action() != Action::Hold {
+            self.quiet_since = None;
+        }
+        if press.is_some() && awake {
+            self.timeout_released = false;
+        }
         let changed = match press
             .filter(|_| awake)
             .and_then(|press| self.pressed(press, sample))
@@ -317,6 +335,12 @@ impl Feeder {
     /// Sets whether the printer is printing, or `None` while it cannot be asked.
     pub fn set_printing(&mut self, printing: Option<bool>) {
         self.printing = printing.or(self.printing);
+    }
+
+    /// Sets hotend warmth and the configured cold idle delay.
+    pub fn set_cold_release(&mut self, warm: Option<bool>, minutes: Option<u16>) {
+        self.warm = warm;
+        self.cold_release_minutes = minutes;
     }
 
     /// Sets the current printer report, or `None` while disconnected.
@@ -516,6 +540,45 @@ impl Feeder {
             _ => {}
         }
 
+        let known_idle_cold = self
+            .printer_report
+            .is_some_and(|r| r.state != PrintState::Printing)
+            && self.warm == Some(false);
+        if known_idle_cold && matches!(self.mode, Mode::Hold { .. }) {
+            if let Some(minutes) = self.cold_release_minutes {
+                let since = *self.quiet_since.get_or_insert(now_ms);
+                if now_ms.saturating_sub(since) >= u64::from(minutes) * 60_000 {
+                    self.timeout_released = true;
+                    self.quiet_since = None;
+                    return go(Mode::Ready);
+                }
+            } else {
+                self.quiet_since = None;
+            }
+        } else {
+            self.quiet_since = None;
+        }
+        if self.timeout_released
+            && matches!(self.mode, Mode::Ready)
+            && inlet1
+            && inlet2
+            && self.printer_report.is_some()
+            && (self.warm == Some(true)
+                || self
+                    .printer_report
+                    .is_some_and(|r| r.state == PrintState::Printing))
+        {
+            self.timeout_released = false;
+            return go(if at_rest {
+                Mode::Fill
+            } else {
+                Mode::Hold {
+                    since_ms: now_ms,
+                    filled_at: self.pulses,
+                }
+            });
+        }
+
         match self.mode {
             Mode::Empty { .. } if !inlet1 => {
                 self.mode = Mode::Empty { inserted_ms: None };
@@ -677,6 +740,7 @@ impl Feeder {
         let after = self.state();
         // Unloading keeps the wish, because a refused Retract leaves the filament in.
         if !matches!(after, State::Ready | State::Unloading) {
+            self.timeout_released = false;
             self.let_go = false;
         }
 
@@ -1915,5 +1979,100 @@ mod tests {
             }
         }
         assert_eq!(seen[..11], [5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5]);
+    }
+    #[test]
+    fn cold_idle_timeout_requires_known_status_and_resumes_on_heat() {
+        let mut s = Sim::new();
+        s.automatic();
+        s.feeder.set_cold_release(Some(false), Some(1));
+        s.run(1);
+        s.now_ms += 60_000;
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Automatic);
+        s.feeder.set_printer_report(Some(Report {
+            state: PrintState::NoPrint,
+            used_mm: 0.0,
+        }));
+        s.run(1);
+        s.now_ms += 59_998;
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Automatic);
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Ready);
+        s.feeder.set_cold_release(Some(true), Some(1));
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Automatic);
+    }
+
+    #[test]
+    fn waking_screen_does_not_cancel_regrip_after_cold_release() {
+        let mut s = Sim::new();
+        s.automatic();
+        s.feeder.set_printer_report(Some(Report {
+            state: PrintState::NoPrint,
+            used_mm: 0.0,
+        }));
+        s.feeder.set_cold_release(Some(false), Some(1));
+        s.run(1);
+        s.now_ms += 60_000;
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Ready);
+        s.awake = false;
+        s.press(Button::Load);
+        s.awake = true;
+        assert_eq!(s.feeder.state(), State::Ready);
+        s.feeder.set_cold_release(Some(true), Some(1));
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Automatic);
+    }
+
+    #[test]
+    fn disabled_timeout_never_releases() {
+        let mut s = Sim::new();
+        s.automatic();
+        s.feeder.set_printer_report(Some(Report {
+            state: PrintState::NoPrint,
+            used_mm: 0.0,
+        }));
+        s.feeder.set_cold_release(Some(false), None);
+        s.run(1);
+        s.now_ms += 3_600_000;
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Automatic);
+    }
+    #[test]
+    fn cold_timer_restarts_after_activity_and_disconnect() {
+        let mut s = Sim::new();
+        s.automatic();
+        let idle = Some(Report {
+            state: PrintState::NoPrint,
+            used_mm: 0.0,
+        });
+        s.feeder.set_printer_report(idle);
+        s.feeder.set_cold_release(Some(false), Some(1));
+        s.run(1);
+        s.now_ms += 40_000;
+        let mut sample = s.sample();
+        sample.settled[Input::Outlet2 as usize] = match sample.settled[Input::Outlet2 as usize] {
+            Level::High => Level::Low,
+            Level::Low => Level::High,
+        };
+        s.feeder.update(s.now_ms, &sample, true);
+        s.feeder.set_printer_report(None);
+        s.run(1);
+        s.now_ms += 60_000;
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Automatic);
+        s.feeder.set_printer_report(idle);
+        s.run(1);
+        s.now_ms += 60_000;
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Ready);
+        s.feeder.set_printer_report(Some(Report {
+            state: PrintState::Printing,
+            used_mm: 0.0,
+        }));
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Automatic);
     }
 }

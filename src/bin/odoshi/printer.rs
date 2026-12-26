@@ -37,6 +37,9 @@ pub static PRINTER_LINK: Mutex<CriticalSectionRawMutex, Cell<PrinterLink>> =
 pub static PRINTER: Mutex<CriticalSectionRawMutex, Cell<Option<Report>>> =
     Mutex::new(Cell::new(None));
 
+/// Known hotend warmth, or None while unavailable.
+pub static WARM: Mutex<CriticalSectionRawMutex, Cell<Option<bool>>> = Mutex::new(Cell::new(None));
+
 /// Raised when the printer's address has changed.
 pub static PRINTER_CHANGED: AtomicBool = AtomicBool::new(false);
 
@@ -69,6 +72,16 @@ pub fn spool_end() -> SpoolEnd {
     })
 }
 
+/// Cold idle release delay in minutes, or None if disabled.
+pub fn cold_release_minutes() -> Option<u16> {
+    SETTINGS.lock(|settings| {
+        settings
+            .borrow()
+            .as_ref()
+            .map_or(Some(10), |s| s.cold_release_minutes)
+    })
+}
+
 /// Puts `settings` into use.
 pub fn use_settings(settings: Settings) {
     SETTINGS.lock(|shared| {
@@ -79,6 +92,7 @@ pub fn use_settings(settings: Settings) {
         if elsewhere {
             // Cleared here, so that the old printer's figures are not taken for the new one's.
             PRINTER.lock(|printer| printer.set(None));
+            WARM.lock(|warm| warm.set(None));
             PRINTER_CHANGED.store(true, Ordering::Relaxed);
         }
         shared.replace(settings);
@@ -94,6 +108,7 @@ pub async fn printer_task(stack: Stack<'static>) {
         SETTINGS_CHANGED.reset();
         let settings = settings();
         PRINTER.lock(|printer| printer.set(None));
+        WARM.lock(|warm| warm.set(None));
         if settings.host.is_empty() {
             set_link(PrinterLink::NotSetUp, &mut logged);
             SETTINGS_CHANGED.wait().await;
@@ -114,6 +129,7 @@ async fn stay(stack: Stack<'static>, settings: &Settings, logged: &mut PrinterLi
         PAUSE.reset();
         let end = session(stack, settings, logged, &mut connected).await;
         PRINTER.lock(|printer| printer.set(None));
+        WARM.lock(|warm| warm.set(None));
         set_link(end, logged);
         failures = if connected {
             1
@@ -301,6 +317,7 @@ impl Session<'_, '_> {
     /// The printer's software cannot say anything for now.
     fn not_ready(&mut self) {
         PRINTER.lock(|printer| printer.set(None));
+        WARM.lock(|warm| warm.set(None));
         set_link(PrinterLink::NotReady, self.logged);
         self.resubscribe_at = Some(Instant::now() + RESUBSCRIBE_AFTER);
     }
@@ -310,7 +327,9 @@ impl Session<'_, '_> {
         if self.resubscribe_at.is_some() {
             return;
         }
-        if let Some(report) = self.printing.apply(stats) {
+        let report = self.printing.apply(stats);
+        WARM.lock(|warm| warm.set(self.printing.warm()));
+        if let Some(report) = report {
             *self.connected = true;
             PRINTER.lock(|printer| printer.set(Some(report)));
             set_link(PrinterLink::Connected, self.logged);

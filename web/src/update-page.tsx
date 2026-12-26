@@ -4,7 +4,7 @@ import { useEffect, useState } from "react"
 import { Header, Icon } from "@/components/header"
 import { Segments } from "@/components/segments"
 import { Button } from "@/components/ui/button"
-import { useFeeder } from "@/lib/feeder"
+import { type Status, useFeeder } from "@/lib/feeder"
 import {
   type Firmware,
   HEAD,
@@ -24,6 +24,17 @@ type Step =
 
 type Chosen = { file: File; firmware?: Firmware }
 
+const MOVING = "The feeder is moving filament. You can update when it is done"
+
+/** Why an update has to wait. */
+const IN_USE: Partial<Record<Status["state"], string>> = {
+  automatic:
+    "The feeder is supplying your printer. Update after the print, or tap Load on the feeder to stop feeding",
+  parking: MOVING,
+  loading: MOVING,
+  unloading: MOVING,
+}
+
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
 export function UpdatePage() {
@@ -39,9 +50,8 @@ export function UpdatePage() {
   }, [])
 
   const busy = step.at === "sending" || step.at === "restarting"
-  // With filament moving or held, the feeder refuses an update.
-  const motorOn =
-    !!status && !["empty", "ready", "end-held"].includes(status.state)
+  // The feeder refuses an update then.
+  const inUse = status && IN_USE[status.state]
 
   async function choose(file?: File) {
     if (!file) return
@@ -106,14 +116,10 @@ export function UpdatePage() {
               />
             </label>
             {chosen && <Remark chosen={chosen} installed={installed} />}
-            {motorOn && (
-              <p className="mt-4 text-destructive">
-                The motor is on. Tap Load on the feeder to stop it
-              </p>
-            )}
+            {inUse && <p className="mt-4">{inUse}</p>}
             <Button
               className="mt-8 w-full"
-              disabled={!chosen?.firmware || motorOn}
+              disabled={!chosen?.firmware || !!inUse}
               onClick={() => chosen && install(chosen.file)}
             >
               Install

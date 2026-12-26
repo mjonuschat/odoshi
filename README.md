@@ -47,7 +47,8 @@ is heated. This is off by default.
 
 Open Update on the status page and choose the firmware file. Check the version that the page shows,
 then tap Install. The feeder checks the whole file before it switches to it, then restarts with your
-settings. The motor must be off. To go back to the stock firmware, install its file the same way.
+settings. During a print, it refuses an update. To go back to the stock firmware, install its file the
+same way.
 
 **Good to know**
 

@@ -32,7 +32,7 @@ type Refusal = (StatusCode, &'static str);
 
 const IN_USE: Refusal = (
     StatusCode::CONFLICT,
-    "The motor is on. Tap Load on the feeder to stop it, then try again.",
+    "The feeder is in use. Update after the print, or tap Load on the feeder to stop feeding.",
 );
 const WRONG_FILE: Refusal = (
     StatusCode::BAD_REQUEST,

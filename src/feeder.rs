@@ -237,6 +237,11 @@ pub struct Feeder {
     outlet2: Level,
     /// The end of an empty spool is to stay in the gear.
     keep_end: bool,
+    /// Whether the printer was last known to be printing, and what has been acted on.
+    printing: Option<bool>,
+    seen_printing: Option<bool>,
+    /// The motor let go because the print stopped, and is to take hold when it goes on.
+    let_go: bool,
     /// Comb pulses since the buffer was last seen to reach rest.
     pulses: u32,
     short_holds: u8,
@@ -255,6 +260,9 @@ impl Feeder {
             outlet1: level(sample, Input::Outlet1),
             outlet2: level(sample, Input::Outlet2),
             keep_end: false,
+            printing: None,
+            seen_printing: None,
+            let_go: false,
             pulses: 0,
             short_holds: 0,
             fed: 0,
@@ -292,6 +300,11 @@ impl Feeder {
     /// Sets whether the end of an empty spool is to stay in the gear.
     pub fn set_keep_end(&mut self, keep: bool) {
         self.keep_end = keep;
+    }
+
+    /// Sets whether the printer is printing, or `None` while it cannot be asked.
+    pub fn set_printing(&mut self, printing: Option<bool>) {
+        self.printing = printing.or(self.printing);
     }
 
     /// Counts `steps` that are about to be sent, or were just sent, for the current action.
@@ -437,6 +450,25 @@ impl Feeder {
         let spool_ended = !inlet1 && !inlet2;
         let go = |mode| Some((mode, None));
         let give_up = |problem| Some((Mode::Ready, Some(Note::GaveUp(problem))));
+
+        // Only a change counts, so that loading works as ever while the printer is idle.
+        let was_printing = core::mem::replace(&mut self.seen_printing, self.printing);
+        match (was_printing, self.printing, self.mode) {
+            (Some(true), Some(false), Mode::Fill | Mode::Hold { .. }) => {
+                self.let_go = true;
+                return go(Mode::Ready);
+            }
+            (Some(false), Some(true), Mode::Ready) if self.let_go && inlet1 && inlet2 => {
+                return go(match at_rest {
+                    true => Mode::Fill,
+                    false => Mode::Hold {
+                        since_ms: now_ms,
+                        filled_at: self.pulses,
+                    },
+                });
+            }
+            _ => {}
+        }
 
         match self.mode {
             Mode::Empty { .. } if !inlet1 => {
@@ -597,6 +629,10 @@ impl Feeder {
         }
         self.mode = mode;
         let after = self.state();
+        // Unloading keeps the wish, because a refused Retract leaves the filament in.
+        if !matches!(after, State::Ready | State::Unloading) {
+            self.let_go = false;
+        }
 
         if before == State::Automatic && after != before {
             push(&mut notes, self.totals());
@@ -1355,6 +1391,78 @@ mod tests {
         s.run(499);
         held_and_off(&s);
         s.run(2);
+        assert_eq!(s.feeder.state(), State::Empty);
+    }
+
+    /// Automatic feeding during a print.
+    fn printing() -> Sim {
+        let mut s = Sim::new();
+        s.feeder.set_printing(Some(true));
+        s.automatic();
+        s
+    }
+
+    fn print_goes(s: &mut Sim, printing: bool) {
+        s.feeder.set_printing(Some(printing));
+        s.run(10);
+    }
+
+    #[test]
+    fn the_motor_lets_go_when_the_print_stops_and_takes_hold_when_it_goes_on() {
+        let mut s = printing();
+        print_goes(&mut s, false);
+        assert_eq!(
+            (s.feeder.state(), s.feeder.action()),
+            (State::Ready, Action::Off)
+        );
+        assert_eq!(s.gave_up(), None);
+        print_goes(&mut s, true);
+        assert_eq!(s.feeder.state(), State::Automatic);
+        s.printer = |_| 0.005;
+        s.run(60_000);
+        assert_eq!((s.gave_up(), s.feeder.state()), (None, State::Automatic));
+    }
+
+    #[test]
+    fn only_a_change_of_the_print_counts() {
+        let mut s = Sim::new();
+        s.feeder.set_printing(Some(false));
+        s.automatic(); // loaded while the printer is idle
+        s.run(1_000);
+        assert_eq!(s.feeder.state(), State::Automatic);
+        let mut s = printing();
+        s.feeder.set_printing(None); // unreachable
+        s.run(1_000);
+        assert_eq!(s.feeder.state(), State::Automatic);
+    }
+
+    #[test]
+    fn filament_the_user_stopped_stays_let_go() {
+        let mut s = printing();
+        s.press(Button::Load);
+        print_goes(&mut s, false);
+        print_goes(&mut s, true);
+        assert_eq!(s.feeder.state(), State::Ready);
+    }
+
+    #[test]
+    fn retract_after_letting_go() {
+        // Refused: the feeder still takes hold again.
+        let mut s = printing();
+        print_goes(&mut s, false);
+        s.gripped = true;
+        s.press(Button::Retract);
+        s.run(20_000);
+        assert!(s.has(Note::HeldByPrinter));
+        print_goes(&mut s, true);
+        assert_eq!(s.feeder.state(), State::Automatic);
+
+        // Done: there is nothing to take hold of.
+        let mut s = printing();
+        print_goes(&mut s, false);
+        s.press(Button::Retract);
+        s.run_until_state(State::Empty);
+        print_goes(&mut s, true);
         assert_eq!(s.feeder.state(), State::Empty);
     }
 

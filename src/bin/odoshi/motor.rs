@@ -18,6 +18,7 @@ use esp_hal::time::Rate;
 use odoshi::feeder::{Action, Feeder, State, Update};
 use odoshi::input::{Input, Level};
 use odoshi::link::Link;
+use odoshi::moonraker::PrintState;
 use odoshi::motion::{BURST_STEPS, InputSample, MoveError, STEP_PERIOD_US, inputs_fresh};
 use odoshi::pause::PauseGuard;
 use odoshi::report::{Event, EventKind, WifiEvent};
@@ -240,6 +241,10 @@ impl FeederWatcher {
         self.hear_printer(now_ms);
         let keep_end = self.pause.borrow().keep_end(printer::spool_end());
         self.feeder.borrow_mut().set_keep_end(keep_end);
+        let printing = printer::PRINTER
+            .lock(Cell::get)
+            .map(|report| report.state == PrintState::Printing);
+        self.feeder.borrow_mut().set_printing(printing);
         let update = self.feeder.borrow_mut().update(now_ms, &sample, awake);
         self.watch_print(&sample, &update);
         let pending = Pending {

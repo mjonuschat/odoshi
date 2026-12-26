@@ -1,5 +1,6 @@
 //! The network stacks, the web servers, and what phones need in the feeder's own Wi-Fi.
 
+use alloc::string::String;
 use core::cell::{Cell, RefCell};
 use core::fmt::{self, Display, Formatter};
 use core::net::Ipv4Addr;
@@ -52,6 +53,9 @@ const REQUEST_SIZE: usize = 1024 + MAX_FORM;
 
 /// Bytes on their way to the browser. With fewer, a large page takes long.
 const SEND_BUFFER: usize = 4096;
+
+/// Room for the list of networks, so that writing it does not ask for memory again and again.
+const NETWORKS_SIZE: usize = 2048;
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -266,9 +270,22 @@ fn json<T>(value: T, write: impl Fn(&T, &mut Formatter<'_>) -> fmt::Result) -> i
     Response::ok(Json(value, write)).with_header("Cache-Control", "no-store")
 }
 
+/// The networks that the last search found.
+///
+/// Written out here, because the server copies what it is given many times over on the stack, which
+/// has no room for that many lists.
 fn networks() -> impl IntoResponse {
-    let found = wifi::FOUND.lock(|found: &RefCell<_>| found.borrow().clone());
-    json(found, |found, out| networks_json(found, out))
+    let text = wifi::FOUND.lock(|found: &RefCell<_>| {
+        let mut text = String::new();
+        // Without memory the text stays empty, and the page offers to search again.
+        if text.try_reserve(NETWORKS_SIZE).is_ok() {
+            let _ = networks_json(&found.borrow(), &mut text);
+        }
+        text
+    });
+    Response::ok(text)
+        .with_content_type("application/json")
+        .with_header("Cache-Control", "no-store")
 }
 
 /// Hands a network to the radio, which tries it after this answer is out.

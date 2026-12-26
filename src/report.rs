@@ -318,7 +318,7 @@ mod tests {
             "[   13.020] hub 1650mV raw=2047 (main)\r\n"
         );
         assert_eq!(format_dropped(3), "dropped 3 events\r\n");
-        assert_eq!(crate::START_LINE, "odoshi 0.7.3 wi-fi\r\n");
+        assert_eq!(crate::START_LINE, "odoshi 0.7.4 wi-fi\r\n");
     }
 
     #[test]

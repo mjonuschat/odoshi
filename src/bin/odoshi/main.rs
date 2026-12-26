@@ -3,6 +3,8 @@
 //! Firmware for the Panda Bamboo Feeder: reports every sensor and button over UART0, stores the
 //! same lines in flash and feeds filament to the printer.
 
+extern crate alloc;
+
 mod buzzer;
 mod display;
 mod driver;

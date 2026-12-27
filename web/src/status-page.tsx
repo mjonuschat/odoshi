@@ -130,6 +130,21 @@ export function StatusPage() {
       <p role="status" className="mt-8 text-destructive">
         {gone && "The feeder does not answer. It may be switched off."}
       </p>
+
+      <footer className="mt-12 flex gap-5 border-t pt-2 text-sm text-muted-foreground">
+        <a
+          href="/licenses"
+          className="py-3 transition-colors hover:text-foreground"
+        >
+          Licenses
+        </a>
+        <a
+          href="https://github.com/mjonuschat/odoshi"
+          className="py-3 transition-colors hover:text-foreground"
+        >
+          GitHub
+        </a>
+      </footer>
     </div>
   )
 }

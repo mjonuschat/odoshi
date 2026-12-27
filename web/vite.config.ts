@@ -23,6 +23,7 @@ export default defineConfig({
       "/status": feeder,
       "/settings.json": feeder,
       "/version": feeder,
+      "/licenses": feeder,
       "/settings": posts,
       "/update": posts,
     },

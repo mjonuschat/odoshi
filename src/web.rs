@@ -13,6 +13,11 @@ use crate::setup::{JoinError, Name, SetupView};
 /// Compressed with gzip. Built from `web/` by `scripts/build-web.sh`.
 pub const APP_PAGE: &[u8] = include_bytes!("pages/app.html.gz");
 
+/// The license notices of the firmware and the page, as plain text.
+///
+/// Compressed with gzip. Built by `scripts/build-web.sh`.
+pub const NOTICES: &[u8] = include_bytes!("pages/notices.txt.gz");
+
 /// The icon for the home screen of a phone.
 pub const TOUCH_ICON: &[u8] = include_bytes!("pages/apple-touch-icon.png");
 
@@ -264,6 +269,11 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::string::String;
+
+    #[test]
+    fn notices_are_compressed() {
+        assert_eq!(NOTICES[..2], [0x1f, 0x8b]);
+    }
 
     fn parsed(write: impl FnOnce(&mut String) -> fmt::Result) -> Value {
         let mut text = String::new();

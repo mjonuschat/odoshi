@@ -17,7 +17,7 @@ use odoshi::feeder::State;
 use odoshi::moonraker::PrintState;
 use odoshi::settings::settings_json;
 use odoshi::web::{
-    APP_PAGE, MAX_FORM, Network, TOUCH_ICON, networks_json, setup_json, status_json,
+    APP_PAGE, MAX_FORM, NOTICES, Network, TOUCH_ICON, networks_json, setup_json, status_json,
 };
 use picoserve::request::{Path, Request};
 use picoserve::response::fs::File;
@@ -158,6 +158,7 @@ pub async fn setup_server(stack: Stack<'static>) {
             "/wifi",
             get_service(app_page()).post(async |form: Form| join(&form)),
         )
+        .route("/licenses", get_service(notices()))
         .route(
             "/setup",
             get(async || {
@@ -199,7 +200,8 @@ pub async fn status_server(stack: Stack<'static>) {
             }),
         )
         .route("/update", get_service(app_page).post_service(Upload))
-        .route("/version", get(async || env!("CARGO_PKG_VERSION")));
+        .route("/version", get(async || env!("CARGO_PKG_VERSION")))
+        .route("/licenses", get_service(notices()));
     #[cfg(feature = "no-feed-test")]
     let app = app.route("/no-feed-test", post(async || bench_test()));
     serve(&app, stack).await;
@@ -239,6 +241,15 @@ fn app_page() -> File {
     File::with_content_type_and_headers(
         File::MIME_HTML,
         APP_PAGE,
+        &[("Content-Encoding", "gzip"), ("Cache-Control", "no-cache")],
+    )
+}
+
+/// The license notices. They work in the feeder's own Wi-Fi too.
+fn notices() -> File {
+    File::with_content_type_and_headers(
+        "text/plain; charset=utf-8",
+        NOTICES,
         &[("Content-Encoding", "gzip"), ("Cache-Control", "no-cache")],
     )
 }

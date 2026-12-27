@@ -5,8 +5,29 @@ import type { Plugin } from "vite"
 
 import type { WebPackage } from "./notices.ts"
 
-/** Arrives through CSS, so it is not among the modules. */
-const STYLES = ["tailwindcss"]
+/**
+ * The packages that a stylesheet imports. They are not among the modules, so they are read from the
+ * CSS.
+ */
+export function imported(css: string): string[] {
+  const imports = css.matchAll(/@(?:import|plugin)\s+(?:url\()?["']([^"']+)/g)
+  return [...imports]
+    .map((found) => found[1])
+    .filter((path) => !/^([./]|@\/|https?:)/.test(path))
+    .map((path) =>
+      path
+        .split("/")
+        .slice(0, path.startsWith("@") ? 2 : 1)
+        .join("/")
+    )
+}
+
+function styles(): string[] {
+  const source = join(import.meta.dirname, "src")
+  return readdirSync(source, { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith(".css"))
+    .flatMap((file) => imported(readFileSync(join(source, file), "utf8")))
+}
 
 function describe(root: string): WebPackage {
   const manifest = JSON.parse(
@@ -27,7 +48,7 @@ export function bundled(): Plugin {
     apply: "build",
     buildEnd() {
       const roots = new Set(
-        STYLES.map((name) => join(import.meta.dirname, "node_modules", name))
+        styles().map((name) => join(import.meta.dirname, "node_modules", name))
       )
       for (const id of this.getModuleIds()) {
         const root = id.match(

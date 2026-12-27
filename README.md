@@ -4,7 +4,8 @@ Klipper-first Rust firmware for the BIQU Panda Bamboo Feeder and 5-way hub.
 
 ## Install
 
-You need a feeder with the stock firmware and the Odoshi firmware file. No cable is needed.
+You need a feeder with the stock firmware and the Odoshi firmware file. No cable is needed. Download
+`odoshi-VERSION.bin` from the [latest release](https://github.com/mjonuschat/odoshi/releases/latest).
 
 1. Take the filament out.
 2. Open the feeder's web page. If the feeder is not in your Wi-Fi yet, join the Wi-Fi it offers and open
@@ -12,7 +13,7 @@ You need a feeder with the stock firmware and the Odoshi firmware file. No cable
 3. Use a normal browser window. In the window that a Mac opens by itself when you join, the update
    button does nothing.
 4. Choose the firmware update and pick the Odoshi file. Leave the feeder switched on until it restarts.
-5. Set up Wi-Fi as described below. Odoshi does not take over the stock settings.
+5. Set up Wi-Fi as described below. Your stock settings are not carried over.
 
 If an update ever leaves the feeder unable to start, it needs a USB cable to recover. Never connect USB
 and the 24 V supply at the same time.
@@ -57,3 +58,40 @@ same way.
   install firmware. There is no login. Nobody can move filament from there.
 - Your Wi-Fi password is stored on the feeder without encryption. Someone who has the feeder and a USB
   cable can read it. The same goes for the printer's API key, if you enter one.
+
+## Build from source
+
+You need [bun](https://bun.sh), [espup](https://github.com/esp-rs/espup) and `cargo-about`:
+
+```sh
+espup install --targets esp32s3 --toolchain-version 1.100.0.0 --name esp-1.100
+. ~/export-esp.sh
+cargo install cargo-about --version 0.9.3 --features cli --locked
+```
+
+Build the web page and the license notices first. The firmware does not compile without them. Then
+build it:
+
+```sh
+scripts/build-web.sh
+cargo fw-build
+```
+
+To make the file for the feeder's update page, you also need
+[espflash](https://github.com/esp-rs/espflash):
+
+```sh
+cargo install espflash --version 4.1.0 --locked
+espflash save-image --chip esp32s3 --flash-size 16mb \
+    target/xtensa-esp32s3-none-elf/release/odoshi odoshi.bin
+```
+
+`cargo test` runs the tests on your computer.
+
+## License
+
+Odoshi is licensed under the [MIT License](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE),
+at your option.
+
+The licenses of the software and the font that the firmware contains are on the feeder, under
+"Licenses" on its status page, and in `THIRD-PARTY-NOTICES.txt` of each release.

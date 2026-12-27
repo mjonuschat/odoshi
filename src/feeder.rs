@@ -251,7 +251,8 @@ pub struct Feeder {
     cold_release_minutes: Option<u16>,
     heated_only: bool,
     quiet_since: Option<u64>,
-    activity_levels: [Level; Input::COUNT],
+    /// Levels of the filament and buffer sensors in the previous sample.
+    filament_levels: [Level; 4],
     timeout_released: bool,
     no_feed_baseline: Option<(f64, u32)>,
     /// Comb pulses since the buffer was last seen to reach rest.
@@ -280,7 +281,7 @@ impl Feeder {
             cold_release_minutes: Some(10),
             heated_only: false,
             quiet_since: None,
-            activity_levels: sample.settled,
+            filament_levels: filament_levels(sample),
             timeout_released: false,
             no_feed_baseline: None,
             pulses: 0,
@@ -295,10 +296,12 @@ impl Feeder {
     ///
     /// Unless the display is `awake`, a press has no effect here, because it is meant to wake it.
     pub fn update(&mut self, now_ms: u64, sample: &InputSample, awake: bool) -> Update {
-        let activity = self.activity_levels != sample.settled;
-        self.activity_levels = sample.settled;
+        // Buttons do not count: one that does something ends the hold anyway, and one that only wakes
+        // the display must change nothing.
+        let levels = filament_levels(sample);
+        let filament_moved = core::mem::replace(&mut self.filament_levels, levels) != levels;
         let press = self.observe(sample);
-        if activity || self.action() != Action::Hold {
+        if filament_moved || self.action() != Action::Hold {
             self.quiet_since = None;
         }
         if press.is_some() && awake {
@@ -784,6 +787,10 @@ impl Feeder {
 
 /// Holding the end, with a filament still seen at one of the inlets.
 const END_HELD: Mode = Mode::EndHeld { gone_ms: None };
+
+fn filament_levels(sample: &InputSample) -> [Level; 4] {
+    [Input::Inlet1, Input::Inlet2, Input::Outlet1, Input::Outlet2].map(|input| level(sample, input))
+}
 
 /// The mode without any movement that fits the filament at Inlet 1.
 fn idle(sample: &InputSample) -> Mode {
@@ -2153,6 +2160,26 @@ mod tests {
         s.run(1);
         assert_eq!(s.feeder.state(), State::Automatic);
     }
+    #[test]
+    fn waking_the_display_does_not_put_off_the_cold_release() {
+        let mut s = Sim::new();
+        s.automatic();
+        s.feeder.set_printer_report(Some(Report {
+            state: PrintState::NoPrint,
+            used_mm: 0.0,
+        }));
+        s.feeder.set_cold_release(Some(false), Some(1));
+        s.run(1);
+        s.now_ms += 40_000;
+        s.awake = false;
+        s.press(Button::Load);
+        s.awake = true;
+        assert_eq!(s.feeder.state(), State::Automatic);
+        s.now_ms += 20_000;
+        s.run(1);
+        assert_eq!(s.feeder.state(), State::Ready);
+    }
+
     #[test]
     fn cold_timer_restarts_after_activity_and_disconnect() {
         let mut s = Sim::new();

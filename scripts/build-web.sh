@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds the web pages into the file that the firmware contains. Needs bun.
+# Builds the two files that the firmware contains: the web page and the license notices. Run it
+# before any cargo command that compiles the library. Needs bun and cargo-about.
 set -eu
 cd "$(dirname "$0")/../web"
 bun install --frozen-lockfile
@@ -13,4 +14,5 @@ if [ "$(find dist -type f | wc -l)" -ne 1 ] ||
     exit 1
 fi
 gzip -9nc dist/index.html > ../src/pages/app.html.gz
-ls -l ../src/pages/app.html.gz
+bun notices.ts
+ls -l ../src/pages/app.html.gz ../src/pages/notices.txt.gz

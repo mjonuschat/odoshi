@@ -1,2 +1,4 @@
 /target/
 .DS_Store
+/src/pages/app.html.gz
+/src/pages/notices.txt.gz

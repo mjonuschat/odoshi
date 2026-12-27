@@ -1,0 +1,30 @@
+# cargo-about: which licenses the firmware may contain, for the notices in web/notices.ts.
+# https://embarkstudios.github.io/cargo-about/
+#
+# The first license that a crate offers from this list is used.
+accepted = ["Apache-2.0", "MIT", "BSD-3-Clause", "BSD-2-Clause", "0BSD", "Zlib", "ISC", "Unicode-3.0"]
+targets = ["xtensa-esp32s3-none-elf"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# These ship their package without the license file that upstream has.
+[picoserve.clarify]
+license = "MIT"
+[[picoserve.clarify.git]]
+path = "LICENSE"
+checksum = "c32051d65825b97e958ba51daf1065b45b18dd6b5a767cbdf62384f59cc1a39f"
+
+[picoserve_derive.clarify]
+license = "MIT"
+[[picoserve_derive.clarify.git]]
+path = "LICENSE"
+checksum = "c32051d65825b97e958ba51daf1065b45b18dd6b5a767cbdf62384f59cc1a39f"
+
+# Upstream has the license only at the head of its source.
+[qrcodegen-no-heap.clarify]
+license = "MIT"
+[[qrcodegen-no-heap.clarify.files]]
+path = "src/lib.rs"
+start = "/* "
+end = "*   Software."
+checksum = "d672a2f66c377bf68e80a88d76219028f388a9ea121ba1b79354330ac9b158b4"

@@ -1,7 +1,18 @@
 /** Renders the license notices that the firmware serves and each release carries. */
 
+import { execFileSync } from "node:child_process"
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { gzipSync } from "node:zlib"
+
 /** Crates for which not even upstream has a license text. Pinned, so an update gets a new look. */
 export const EXCEPTIONS = ["portable_atomic_enum@0.3.1", "void@1.0.2"]
+
+/**
+ * The version whose C libraries `notices/esp-wifi-libs.txt` was checked against. cargo-about sees
+ * only the license of the crate, not of what is in its libraries.
+ */
+const WIFI_LIBRARIES = "esp-wifi-sys-esp32s3@0.4.0"
 
 const WEB_LICENSES = [
   "MIT",
@@ -63,7 +74,14 @@ export function render(input: {
       .map((crate) => [`${crate.name}@${crate.version}`, crate])
   )
 
-  // Each text once, with all that it covers.
+  for (const [id, crate] of linked) {
+    if (crate.name.startsWith("esp-wifi-sys-") && id !== WIFI_LIBRARIES) {
+      throw new Error(
+        `The Wi-Fi library notice is for ${WIFI_LIBRARIES}, found ${id}`
+      )
+    }
+  }
+
   const shared = new Map<string, Set<string>>()
   const add = (text: string, user: string) => {
     const key = text.trim()
@@ -126,3 +144,62 @@ export function render(input: {
     .join(`\n\n${rule}\n\n`)
     .concat("\n")
 }
+
+/** Writes the notices for the firmware and for a release. Run after the page is built. */
+function main() {
+  const web = import.meta.dirname
+  const root = join(web, "..")
+  const read = (...path: string[]) => readFileSync(join(root, ...path), "utf8")
+
+  const rust = JSON.parse(
+    execFileSync(
+      "cargo",
+      "about generate --locked --fail --features firmware --format json".split(
+        " "
+      ),
+      {
+        cwd: root,
+        encoding: "utf8",
+        maxBuffer: 1 << 28,
+        stdio: ["ignore", "pipe", "inherit"],
+      }
+    )
+  ) as About
+
+  const extra: Record<string, string> = {}
+  for (const { package: crate } of rust.crates) {
+    const folder = dirname(crate.manifest_path)
+    const files = readdirSync(folder, { withFileTypes: true })
+      .filter((file) => file.isFile() && /^(notice|copyright)/i.test(file.name))
+      .map((file) => readFileSync(join(folder, file.name), "utf8"))
+    if (files.length) {
+      extra[`${crate.name}@${crate.version}`] = files.join("\n\n")
+    }
+  }
+
+  const text = render({
+    own: [
+      "odoshi and the licenses of what it contains",
+      "odoshi is licensed under MIT or Apache-2.0, at your option.",
+      read("LICENSE-MIT"),
+      read("LICENSE-APACHE"),
+    ].join("\n\n"),
+    rust,
+    extra,
+    std: [
+      read("notices", "rust-std.txt"),
+      read("notices", "esp-wifi-libs.txt"),
+    ].join("\n"),
+    web: JSON.parse(read("web", "bundled.json")) as WebPackage[],
+    font: read("web", "src", "fonts", "OFL.txt"),
+  })
+
+  mkdirSync(join(root, "target"), { recursive: true })
+  writeFileSync(join(root, "target", "THIRD-PARTY-NOTICES.txt"), text)
+  writeFileSync(
+    join(root, "src", "pages", "notices.txt.gz"),
+    gzipSync(text, { level: 9 })
+  )
+}
+
+if (import.meta.main) main()

@@ -4,6 +4,7 @@ import react from "@vitejs/plugin-react"
 import { type ProxyOptions, defineConfig } from "vite"
 import { viteSingleFile } from "vite-plugin-singlefile"
 
+import { bundled } from "./bundled.ts"
 import { mock } from "./mock.ts"
 
 const feeder = process.env.FEEDER ?? "http://192.0.2.1"
@@ -15,7 +16,7 @@ const posts: ProxyOptions = {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), viteSingleFile(), mock()],
+  plugins: [react(), tailwindcss(), viteSingleFile(), bundled(), mock()],
   resolve: { alias: { "@": resolve(import.meta.dirname, "./src") } },
   server: {
     proxy: {

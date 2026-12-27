@@ -1,0 +1,7 @@
+The Rust standard libraries
+
+The firmware contains core, alloc and compiler_builtins from the Rust project, built from
+Espressif's fork (https://github.com/esp-rs/rust). Copyright (c) The Rust Project Contributors.
+They are used under the Apache License, Version 2.0, whose text is in this document.
+compiler_builtins contains code derived from LLVM, under the Apache License, Version 2.0 with
+LLVM Exceptions.

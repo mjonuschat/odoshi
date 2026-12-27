@@ -4,6 +4,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 . ./.esp-env.sh
+scripts/build-web.sh
 cargo fw-build ${2:+--features "$2"}
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 image=target/odoshi-$version.bin

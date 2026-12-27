@@ -136,6 +136,13 @@ describe("notices", () => {
     expect(text.split("Standard text").length).toBe(2)
   })
 
+  test("refuses Wi-Fi libraries that the notice was not checked against", () => {
+    const rust = about({ name: "esp-wifi-sys-esp32s3", version: "0.5.0" })
+    expect(() => notices(rust)).toThrow(
+      "The Wi-Fi library notice is for esp-wifi-sys-esp32s3@0.4.0, found esp-wifi-sys-esp32s3@0.5.0"
+    )
+  })
+
   test("refuses a web license outside the list", () => {
     const bad = { ...react, name: "thing", license: "GPL-3.0" }
     expect(() => notices(about(), [react, bad])).toThrow(

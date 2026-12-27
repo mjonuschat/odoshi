@@ -19,4 +19,4 @@ All notable changes to this project are documented in this file. The format foll
   out or the feeder stops, and releases the motor when the printer is done.
 
 [Unreleased]: https://github.com/mjonuschat/odoshi/compare/v0.8.0...HEAD
-[0.8.0]: https://github.com/mjonuschat/odoshi/compare/v0.7.8...v0.8.0
+[0.8.0]: https://github.com/mjonuschat/odoshi/releases/tag/v0.8.0

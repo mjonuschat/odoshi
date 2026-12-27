@@ -5,6 +5,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-27
+
 ### Added
 
 - First release: firmware for the BIQU Panda Bamboo Feeder, installed from the
@@ -16,4 +18,5 @@ All notable changes to this project are documented in this file. The format foll
 - With the printer's address set, the feeder pauses the print when the spool runs
   out or the feeder stops, and releases the motor when the printer is done.
 
-[Unreleased]: https://github.com/mjonuschat/odoshi/compare/v0.7.8...HEAD
+[Unreleased]: https://github.com/mjonuschat/odoshi/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/mjonuschat/odoshi/compare/v0.7.8...v0.8.0

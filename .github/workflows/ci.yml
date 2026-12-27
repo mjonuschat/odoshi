@@ -1,0 +1,224 @@
+name: CI
+# One definition of every check and of the firmware image. Pull requests run
+# the checks. A push to main also builds the image. release.yml calls this
+# workflow with `dist: true`, so a tag runs the same checks and build as main
+# before anything is published.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_call:
+    inputs:
+      dist:
+        description: Build the release files
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces its running checks; main and tag runs
+# always finish. The group name differs from release.yml's so a called run is
+# never cancelled by its caller.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The release commit that `cargo release` pushes is built again by the tag run
+  # it creates together with it, so main's own run of that commit is skipped.
+  changes:
+    name: Changed files
+    runs-on: ubuntu-latest
+    if: >-
+      ${{ !(github.event_name == 'push' && github.ref_type == 'branch' &&
+      startsWith(github.event.head_commit.message, 'chore(release):')) }}
+    outputs:
+      dependencies: ${{ steps.filter.outputs.dependencies }}
+    steps:
+      # Only pull requests are filtered. Pushes, tags and the weekly run always
+      # check the dependencies, which is how a new advisory is found.
+      - id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "dependencies=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files" \
+            --jq '.[].filename')
+          manifests='Cargo\.(toml|lock)|deny\.toml|about\.toml'
+          manifests="$manifests|web/(package\.json|bun\.lock)"
+          if grep -Eq "^($manifests)$" <<<"$files"; then
+            echo "dependencies=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dependencies=false" >> "$GITHUB_OUTPUT"
+          fi
+    permissions:
+      contents: read
+      pull-requests: read
+
+  # The web page and the license notices, which the firmware contains. The other
+  # jobs need them to compile.
+  pages:
+    name: Web page and notices
+    needs: [changes]
+    if: ${{ github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # rust-toolchain.toml names this compiler, for the host too.
+      - uses: esp-rs/xtensa-toolchain@v1.7
+        with:
+          version: "1.100.0.0"
+          name: esp-1.100
+          buildtargets: esp32s3
+          override: false
+      - uses: oven-sh/setup-bun@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - run: scripts/build-web.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pages
+          path: |
+            src/pages/app.html.gz
+            src/pages/notices.txt.gz
+            target/THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  host:
+    name: Host checks
+    needs: [changes, pages]
+    if: ${{ github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: pages
+      - uses: esp-rs/xtensa-toolchain@v1.7
+        with:
+          version: "1.100.0.0"
+          name: esp-1.100
+          buildtargets: esp32s3
+          override: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --all -- --check
+      - run: cargo build --locked
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  firmware:
+    name: Firmware
+    needs: [changes, pages]
+    if: ${{ github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: pages
+      - uses: esp-rs/xtensa-toolchain@v1.7
+        with:
+          version: "1.100.0.0"
+          name: esp-1.100
+          buildtargets: esp32s3
+          override: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Fails on an outdated Cargo.lock, which the aliases below would rewrite.
+      - run: cargo fetch --locked
+      - run: cargo fw-build
+      # The alias ends in `-- -D warnings`, so it takes no further cargo flags.
+      - run: cargo fw-clippy
+      - uses: actions/upload-artifact@v7
+        with:
+          name: elf
+          path: target/xtensa-esp32s3-none-elf/release/odoshi
+          if-no-files-found: error
+          retention-days: 14
+
+  deny:
+    name: Dependency check
+    needs: [changes]
+    if: ${{ needs.changes.outputs.dependencies == 'true' }}
+    runs-on: ubuntu-latest
+    # Without the Xtensa compiler that rust-toolchain.toml names, cargo fails.
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny check
+
+  audit:
+    name: Security audit
+    needs: [changes]
+    if: ${{ needs.changes.outputs.dependencies == 'true' }}
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+      - uses: oven-sh/setup-bun@v2
+      - run: bun audit
+        working-directory: web
+
+  dist:
+    name: Firmware image
+    # Nothing consumes the image of a failed run, so it waits for every check. A
+    # skipped need (the release commit on main) skips this job too.
+    needs: [pages, host, firmware, deny, audit]
+    if: ${{ inputs.dist || github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    # Installing espflash goes through cargo, which wants the Xtensa compiler.
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: pages
+      - uses: actions/download-artifact@v8
+        with:
+          name: elf
+          path: elf
+      # espflash comes as a binary; building the image needs no compiler.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: espflash@4.1.0
+      - name: Build the image for the update page
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir asset
+          espflash save-image --chip esp32s3 --flash-size 16mb \
+            elf/odoshi "asset/odoshi-$version.bin"
+          cp target/THIRD-PARTY-NOTICES.txt asset/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: asset
+          path: asset
+          if-no-files-found: error
+          retention-days: 14

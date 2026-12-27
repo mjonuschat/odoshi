@@ -1,0 +1,45 @@
+# cargo-deny configuration
+# https://embarkstudios.github.io/cargo-deny/
+
+[advisories]
+version = 2
+unsound = "all"
+ignore = [
+    # picoserve 0.21 and serde-json-core 0.6 still use heapless 0.8, only for
+    # String, Vec and LinearMap. The flaws are in other types, or need a panic
+    # to unwind, which the firmware does not do. Drop these when both moved on.
+    { id = "RUSTSEC-2026-0574", reason = "heapless 0.8, see above" },
+    { id = "RUSTSEC-2026-0575", reason = "heapless 0.8, see above" },
+    { id = "RUSTSEC-2026-0576", reason = "heapless 0.8, see above" },
+    { id = "RUSTSEC-2026-0577", reason = "heapless 0.8, see above" },
+    { id = "RUSTSEC-2026-0578", reason = "heapless 0.8, see above" },
+    { id = "RUSTSEC-2026-0579", reason = "heapless 0.8, see above" },
+    { id = "RUSTSEC-2026-0580", reason = "heapless 0.8, see above" },
+    { id = "RUSTSEC-2026-0581", reason = "heapless 0.8, see above" },
+    { id = "RUSTSEC-2026-0582", reason = "heapless 0.8, see above" },
+    # Both run at build time only.
+    { id = "RUSTSEC-2024-0436", reason = "paste, a procedural macro in esp-hal" },
+    { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml, in esp-config's build" },
+]
+
+[licenses]
+version = 2
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "Zlib",
+    "ISC",
+    "Unicode-3.0",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "warn"
+unknown-git = "warn"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

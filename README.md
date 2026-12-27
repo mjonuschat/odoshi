@@ -2,96 +2,175 @@
 
 Klipper-first Rust firmware for the BIQU Panda Bamboo Feeder and 5-way hub.
 
+[Install](#install) · [Using the feeder](#using-the-feeder) · [Wi-Fi and printer](#wi-fi-and-printer) ·
+[When it stops](#when-the-feeder-stops) · [Back to BIQU](#back-to-the-biqu-firmware)
+
+## Features
+
+| Feature | What it does |
+| --- | --- |
+| **Buffered feeding** | Refills the buffer as the printer empties it |
+| **Easy loading** | Pulls inserted filament in, then loads and unloads with a button |
+| **Clog detection** | Pauses the print when the printer uses filament and the buffer does not move |
+| **Tangle and jam detection** | Stops when the spool or the filament gets stuck |
+| **Spool end** | Pauses at once, or after a length you choose |
+| **Klipper** | Connects through Moonraker, with no macros or printer config |
+| **Screen and beeps** | Say why the feeder stopped |
+| **Web pages** | Status, settings and updates, with Wi-Fi setup by QR code |
+
 ## Install
 
-You need a feeder with the stock firmware and the Odoshi firmware file. No cable is needed. Download
-`odoshi-VERSION.bin` from the [latest release](https://github.com/mjonuschat/odoshi/releases/latest).
+You need a feeder with the stock firmware. No cable is needed.
 
-1. Take the filament out.
-2. Open the feeder's web page. If the feeder is not in your Wi-Fi yet, join the Wi-Fi it offers and open
-   `http://192.168.254.1`.
-3. Use a normal browser window. In the window that a Mac opens by itself when you join, the update
-   button does nothing.
-4. Choose the firmware update and pick the Odoshi file. Leave the feeder switched on until it restarts.
-5. Set up Wi-Fi as described below. Your stock settings are not carried over.
+1. Download `odoshi-VERSION.bin` from the
+   [latest release](https://github.com/mjonuschat/odoshi/releases/latest).
+2. Take the filament out of the feeder.
+3. Open the feeder's web page. If the feeder is not in your Wi-Fi yet, join the Wi-Fi it offers and
+   open `http://192.168.254.1` in a normal browser window.
+4. Choose the firmware update and pick the Odoshi file. Leave the feeder on until it restarts.
+5. [Set up Wi-Fi](#wi-fi-and-printer). Your stock settings are not carried over.
 
-If an update ever leaves the feeder unable to start, it needs a USB cable to recover. Never connect USB
-and the 24 V supply at the same time.
+> [!NOTE]
+> On a Mac, the update button does nothing in the window that opens by itself when you join the Wi-Fi.
 
-## Wi-Fi
+> [!WARNING]
+> Never connect USB and the 24 V supply at the same time. If an update leaves the feeder unable to
+> start, you need a USB cable to recover.
 
-The feeder works without Wi-Fi. With it, a page shows the feeder's status.
+## Using the feeder
 
-**Set it up**
+A press while the screen is dark only wakes it.
+
+**Load**
+
+1. Push the filament into the inlet and wait for `READY`.
+2. Tap **Load**. The filament travels to your printer.
+3. Load the extruder at the printer. The screen shows `FEEDING`.
+
+**Unload**
+
+1. If the screen shows `FEEDING`, tap **Load** to let go of the filament.
+2. Unload at the printer.
+3. Tap **Retract**.
+
+A tap on either button stops a movement.
+
+**Spool end.** The feeder pushes the last of the filament out of its gear. With a
+[printer connected](#wi-fi-and-printer), it can pause a print instead, as set on the settings page:
+
+| Setting | What happens |
+| --- | --- |
+| **Pause at once** (default) | The end stays in the gear. Unload at the printer and tap **Retract**, or tap **Load** to push it into the tube. |
+| **Pause after a length** | The print goes on for that length. Keep it shorter than your tube. |
+
+## Wi-Fi and printer
+
+The feeder works without Wi-Fi. To get the web pages:
 
 1. Switch the feeder on without filament. A code appears on its screen.
-2. Scan the code with your phone and join the Wi-Fi it offers.
-3. A page opens. Pick your Wi-Fi and type its password. If no page opens, scan the second code.
+2. Scan it and join the Wi-Fi it offers. To see the name and password as text, tap **Load**.
+3. Pick your Wi-Fi on the page that opens. If none opens, scan the second code.
 
-The feeder's address is then in the last line of its screen. Open it in a browser to see the status.
+The feeder's address is in the last line of its screen. To change the Wi-Fi later, take the filament
+out and hold **Load** for three seconds. Only 2.4 GHz works.
 
-No camera? Tap Load to show the name, password and address as text.
+**Connect your printer** on the settings page with its address, and its API key if it asks for one.
+The port is Moonraker's 7125 unless you changed it. The feeder then:
 
-**Change it later:** take the filament out and hold Load for three seconds.
+- pauses the print when the spool runs out or the feeder stops,
+- detects clogs,
+- switches its motor off when a print pauses or ends, and takes hold again when it goes on.
 
-**Settings**
+It sees only what Klipper counts as a print, such as a file started from the web interface. A macro
+that extrudes on its own does not count.
 
-The status page links to the settings: your printer's address, and what happens to a print when the
-spool runs out. When the printer is idle and its hotend is cold, the feeder releases the
-motor after 10 quiet minutes by default. The delay can be changed or disabled in settings;
-without a printer connection or known temperatures, the cold timeout does not release it.
-A print pause or end still releases the motor immediately.
-If your extruder is always loaded hot, you can also have the feeder refill only while the nozzle
-is heated. This is off by default.
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Let go when idle and cold | 10 minutes | Switches the motor off |
+| Refill only while the nozzle is heated | Off | For extruders that are always loaded hot. **Load** always works. |
 
-**Update the firmware**
+To update later, open **Update** on the status page, pick the file, check the version and tap
+**Install**. Your settings stay. The feeder refuses an update during a print.
 
-Open Update on the status page and choose the firmware file. Check the version that the page shows,
-then tap Install. The feeder checks the whole file before it switches to it, then restarts with your
-settings. During a print, it refuses an update. To go back to the stock firmware, install its file the
-same way.
+## When the feeder stops
 
-**Good to know**
+It beeps three times (not after a restart), shows the reason and pauses a running print. Fix the cause
+and tap **Load**.
 
-- The feeder can use 2.4 GHz Wi-Fi only.
-- Everyone in your network can see the status and change the settings, and can
-  install firmware. There is no login. Nobody can move filament from there.
-- Your Wi-Fi password is stored on the feeder without encryption. Someone who has the feeder and a USB
-  cable can read it. The same goes for the printer's API key, if you enter one.
+| Screen | Cause |
+| --- | --- |
+| `No filament feed` | The printer used 100 mm, but the buffer needed no refill: a clog, or a slipping extruder |
+| `Buffer not filling` | Tangled or stuck spool |
+| `Buffer not holding` | The buffer empties right after each refill |
+| `Extruder not reached` | Loading went 2 m without arriving |
+| `Filament not gripped` | The filament did not reach the gear |
+| `Buffer stuck`, `Filament not ejected` | Unloading could not finish |
+| `Motor fault`, `Motor has no power` | Motor driver error, or no 24 V |
+| `Feeder restarted` | The firmware hung or crashed |
+
+## Back to the BIQU firmware
+
+BIQU publishes it in
+[bigtreetech/Panda_Bamboo_Feeder](https://github.com/bigtreetech/Panda_Bamboo_Feeder).
+
+**Over Wi-Fi:** take the filament out. Download `panda_bambu_feeder-VERSION.bin` from
+[`Firmware`](https://github.com/bigtreetech/Panda_Bamboo_Feeder/tree/master/Firmware) and install it
+on Odoshi's **Update** page.
+
+<details>
+<summary><b>Over USB</b>, if the feeder no longer starts</summary>
+
+Unplug the 24 V supply, connect the feeder to your computer and write the image from
+[`recovery_tool/flash`](https://github.com/bigtreetech/Panda_Bamboo_Feeder/tree/master/recovery_tool/flash)
+with [espflash](https://github.com/esp-rs/espflash):
+
+```sh
+espflash write-bin 0x0 panda_bamboo_feeder_flash.bin
+```
+
+This erases all settings. The Odoshi project has not tested BIQU's recovery image.
+
+</details>
+
+## Good to know
+
+- Odoshi does not link feeders for a second spool, and does not work with BIQU's app or Bambu Lab
+  printers' own commands.
+- There is no login. Anyone in your network can change settings and install firmware, but cannot move
+  filament from the web pages.
+- The Wi-Fi password and API key are stored unencrypted. Anyone with the feeder and a USB cable can
+  read them.
 
 ## Build from source
 
-You need [bun](https://bun.sh), [espup](https://github.com/esp-rs/espup) and `cargo-about`:
+<details>
+<summary>Toolchain, build and test</summary>
+
+You need [bun](https://bun.sh), [espup](https://github.com/esp-rs/espup), `cargo-about` and
+[espflash](https://github.com/esp-rs/espflash):
 
 ```sh
 espup install --targets esp32s3 --toolchain-version 1.100.0.0 --name esp-1.100
 . ~/export-esp.sh
 cargo install cargo-about --version 0.9.3 --features cli --locked
+cargo install espflash --version 4.1.0 --locked
 ```
 
-Build the web page and the license notices first. The firmware does not compile without them. Then
-build it:
+Build the web page and license notices first, because the firmware does not compile without them:
 
 ```sh
 scripts/build-web.sh
 cargo fw-build
-```
-
-To make the file for the feeder's update page, you also need
-[espflash](https://github.com/esp-rs/espflash):
-
-```sh
-cargo install espflash --version 4.1.0 --locked
 espflash save-image --chip esp32s3 --flash-size 16mb \
     target/xtensa-esp32s3-none-elf/release/odoshi odoshi.bin
 ```
 
-`cargo test` runs the tests on your computer.
+`odoshi.bin` is the file for the feeder's update page. `cargo test` runs the tests on your computer.
+
+</details>
 
 ## License
 
-Odoshi is licensed under the [MIT License](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE),
-at your option.
-
-The licenses of the software and the font that the firmware contains are on the feeder, under
-"Licenses" on its status page, and in `THIRD-PARTY-NOTICES.txt` of each release.
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at your option. Licenses for the bundled software
+and font are under **Licenses** on the feeder's status page and in each release's
+`THIRD-PARTY-NOTICES.txt`.

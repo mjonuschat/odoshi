@@ -318,7 +318,9 @@ mod tests {
             "[   13.020] hub 1650mV raw=2047 (main)\r\n"
         );
         assert_eq!(format_dropped(3), "dropped 3 events\r\n");
-        assert_eq!(crate::START_LINE, "odoshi 0.7.8 wi-fi\r\n");
+        assert!(crate::START_LINE.starts_with("odoshi "));
+        assert!(crate::START_LINE.ends_with(" wi-fi\r\n"));
+        assert!(crate::START_LINE.contains(env!("CARGO_PKG_VERSION")));
     }
 
     #[test]
